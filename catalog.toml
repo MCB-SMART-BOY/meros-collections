@@ -1,0 +1,22 @@
+# 这个仓库的交付材料。文档与发布清单互相引用。
+collections = ["docs", "release", "licenses", "maintainers"]
+files = ["Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE", "src/main.rs"]
+
+[records]
+manifest = ["release", "Cargo.toml"]
+front-page = ["release", "README.md"]
+quick-start = ["release", "README.md"]
+manuals = ["release", "docs"]
+terms = ["release", "licenses"]
+overview = ["docs", "README.md"]
+history = ["docs", "CHANGELOG.md"]
+downloads = ["docs", "release"]
+mit = ["licenses", "LICENSE-MIT"]
+apache = ["licenses", "LICENSE-APACHE"]
+
+# 维护责任独立于收录。源码只指定维护者，不放入交付材料。
+[owners]
+"README.md" = ["docs", "maintainers"]
+"CHANGELOG.md" = ["docs"]
+"Cargo.toml" = ["maintainers"]
+"src/main.rs" = ["maintainers"]
