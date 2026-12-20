@@ -2,7 +2,7 @@
 
 [package]
 name = "meros-collections"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/MCB-SMART-BOY/meros-collections"
@@ -13,7 +13,7 @@ keywords = ["meros", "catalog", "collections", "ownership", "toml"]
 include = ["src/**", "tests/**", "catalog.toml", "Cargo.toml", "Cargo.lock", "README.md", "CHANGELOG.md", "LICENSE-*"]
 
 [dependencies]
-meros = "0.4.3"
+meros = "0.4.4"
 serde = { version = "1", features = ["derive"] }
 toml_edit = { version = "0.25", features = ["serde"] }
 

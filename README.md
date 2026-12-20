@@ -9,8 +9,8 @@
 安装稳定版 Rust、Cargo 和 Git。在空目录运行以下命令。
 
 ```sh
-cargo install meros-collections --version '=0.1.1' --locked
-git clone --depth 1 --branch v0.1.1 https://github.com/MCB-SMART-BOY/meros-collections.git
+cargo install meros-collections --version '=0.1.2' --locked
+git clone --depth 1 --branch v0.1.2 https://github.com/MCB-SMART-BOY/meros-collections.git
 cd meros-collections
 meros-collections catalog.toml check .
 ```
@@ -151,20 +151,52 @@ intro = ["release", "README.md"]
 
 ## 实现与验证
 
-[目录实现](src/catalog.rs) 使用 [Meros](https://github.com/MCB-SMART-BOY/meros) 0.4.3。每次运行用一份 `Model` 声明文件类型、收录和维护关系，创建内存 Store 后按清单重建。文件是数据对象，集合是 Scope。`ObjectMap` 将清单中的名称映射到本次运行的对象编号。跨运行使用文件路径、集合名和记录名定位业务对象。
+[目录实现](src/catalog.rs) 使用 [Meros](https://github.com/MCB-SMART-BOY/meros) 0.4.4。每次运行用一份 `Model` 声明文件类型、收录和维护关系，创建内存 Store 后按清单重建。文件是数据对象，集合是 Scope。`ObjectMap` 将清单中的名称映射到本次运行的对象编号。跨运行使用文件路径、集合名和记录名定位业务对象。
 
 集合运算直接复用 Meros 的 `ScopeView`，不会创建临时集合对象。路径搜索按收录关系广度优先遍历，每个集合最多展开一次。
 
 `catalog.inclusion` 的每条关系保留独立身份，同一对端点在 Scope 中只有一个直接成员。撤回时，`ObjectMap::commit` 协调记录名与 Store 事务，移除指定关系，并在最后一条同端点记录消失时移除直接成员。事务只覆盖内存变更，写出新清单是单独的文件操作。`catalog.management` 单独保存维护责任。直接反查使用 `Query::scopes_containing`，递归查询使用 `Store::reachable`。
 
-在源码根目录运行以下命令。测试覆盖关系身份、集合运算、循环路径、撤回后重新加载、增量计算、错误输入和拒绝覆盖。
+### 开发检查
+
+在含有 `xtask/` 的源码仓库根目录运行。开发工具有独立的工作区和锁文件，只用 Rust 标准库。原有的 `cargo run --locked -- catalog.toml check .` 仍直接运行产品。
 
 ```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-cargo run --locked -- catalog.toml check .
+cargo +stable xtask help
+cargo +stable xtask quick
+cargo +stable xtask ci
+cargo +stable xtask release-check
 ```
+
+- `quick` 检查主包和开发工具的格式、Clippy（所有目标，警告视为错误）及测试，再运行 `smoke`。有未提交改动时也可运行。单独执行 `cargo +stable xtask smoke` 可核对示例清单的文件、直接交集与撤回影响。
+- CI 使用同一个 `ci` 入口，在 `quick` 之后执行 `cargo package --locked`，保留 Cargo 对待打包文件的检查。
+- `release-check` 要求 Git 工作树干净，运行 `quick` 和 `cargo publish --dry-run --locked`。它会访问注册表、打包并验证构建，不会上传或发布。
+
+### 在两个 Git 版本之间复验集合与撤回
+
+指定一个本地仓库和两个可解析到提交的版本。例如相邻目录中的 Meros 仓库已经包含下列标签时，可以运行
+
+```sh
+cargo +stable xtask replay --repo ../meros --before v0.4.2 --after v0.4.3
+```
+
+`replay` 用 `git ls-tree` 读取两版文件，在临时目录把每一版建成独立子集合，用当前 CLI 核对直接交集、可达文件的交集、并集和双向差集。每个非空版本抽查一条收录路径，优先选内容发生变化的共享路径。随后按两种顺序逐一撤回两个版本，将 `impact` 和逐步完整重算的 `impact-check` 分别与 Git 路径差集核对。任何一项不符都会返回失败。整个过程不切换检出版本。
+
+首行列出两版文件数、共享路径数、内容不变和变化的数量、新增、删除及并集大小。后续按行列出增删路径和同路径内容变化的两版 blob ID。只统计 Git blob，包含符号链接，跳过子模块。只改文件模式不算内容变化，改名按删除和新增处理。路径必须是符合本清单规则的 UTF-8 字符串。比较多个仓库时逐仓调用这条命令即可。
+
+如需对比两份已构建的程序，给 `replay` 追加 `--bin <文件>`。相对路径从调用目录解析。命令清空产品子进程继承的环境变量，直接执行指定文件，找不到文件或执行失败时返回错误。省略 `--bin` 时仍通过 `cargo run --locked` 运行当前项目。
+
+```sh
+cargo +stable build --locked
+cargo +stable xtask replay --repo ../meros --before v0.4.2 --after v0.4.3 \
+  --bin target/debug/meros-collections
+```
+
+对同一对提交分别运行基线和候选程序，先确认两次命令都成功，再逐字节比较标准输出。每次运行都会先按 Git 路径核对产品输出的每一行及换行符，随后打印上述统计和路径明细。提交号和诊断写到标准错误，临时目录和程序路径不会出现在标准输出中。
+
+升级依赖前，[Meros 的候选版本检查](https://github.com/MCB-SMART-BOY/meros/blob/bbc271bbaad9d87133750f2835d3a5167dcec700/docs/engineering/verification.md#candidates)用同一份 `meros-collections 0.1.1` 源码做了两次构建。基线使用锁定的 `meros 0.4.3` 和 `libmeros 0.1.0`，候选使用本地的 `meros 0.4.4` 和 `libmeros 0.1.1`。两次构建各通过 5 项单元测试和 5 项 CLI 测试，均跳过 1 项计时测试。
+
+以 Meros `v0.4.2` 和 `v0.4.3` 为输入，文件数从 434 增至 437。共享路径中 411 个内容不变、23 个内容变化，另有 3 个新增路径，没有删除。两次构建都通过集合、收录路径和双向撤回核对，`replay` 的标准输出逐字节相同。
 
 ### 在另一个仓库里核对覆盖范围
 
@@ -200,7 +232,7 @@ diff -u "$out/expected" "$out/listed"
 要复跑[这组计时](src/catalog/impact/measure.rs)，请将 `MEROS_PROJECTS` 设为四个本地 Git 仓库的父目录。子目录名需与仓库名一致，每个仓库应含上文对应的标签。测试直接用 `git ls-tree` 读取文件清单，不会切换工作分支。每行的四个纳秒数依次表示增量初始化、增量更新、首次完整展开和逐步完整重算。
 
 ```sh
-MEROS_PROJECTS="$HOME/Projects" cargo test --release --locked --bin meros-collections measure_coverage -- --ignored --nocapture
+MEROS_PROJECTS="$HOME/Projects" cargo +stable xtask bench
 ```
 
 ## 许可证
