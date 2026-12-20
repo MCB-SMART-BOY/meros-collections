@@ -103,9 +103,100 @@ fn withdrawal_writes_only_a_new_catalog_and_reload_matches_the_report() {
     );
     assert_eq!(query(&two, &["parents", "README.md"]), "docs\n");
     assert_eq!(
+        query(&two, &["path", "release", "README.md"]),
+        "release\tmanuals\tdocs\ndocs\toverview\tREADME.md\n"
+    );
+    assert_eq!(
         query(&two, &["files", "release"]),
         query(&source, &["files", "release"])
     );
     assert_eq!(query(&two, &["owners", "README.md"]), "docs\nmaintainers\n");
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn set_queries_choose_direct_members_or_recursively_reachable_files() {
+    let file = Path::new("catalog.toml");
+    assert_eq!(
+        query(file, &["union", "direct", "docs", "release"]),
+        "collection docs\ncollection licenses\ncollection release\nfile CHANGELOG.md\nfile Cargo.toml\nfile README.md\n"
+    );
+    assert_eq!(
+        query(file, &["intersection", "direct", "docs", "release"]),
+        "file README.md\n"
+    );
+    assert_eq!(
+        query(file, &["difference", "direct", "docs", "release"]),
+        "collection release\nfile CHANGELOG.md\n"
+    );
+    let release = query(file, &["files", "release"]);
+    assert_eq!(
+        query(file, &["union", "files", "maintainers", "docs"]),
+        release
+    );
+    assert_eq!(
+        query(file, &["intersection", "files", "docs", "release"]),
+        release
+    );
+    assert_eq!(
+        query(file, &["difference", "files", "release", "licenses"]),
+        "CHANGELOG.md\nCargo.toml\nREADME.md\n"
+    );
+    assert_eq!(
+        query(file, &["difference", "files", "licenses", "release"]),
+        ""
+    );
+    rejects(file, &["union", "files", "release", "README.md"]);
+    rejects(file, &["union", "owners", "release", "docs"]);
+    rejects(file, &["intersection", "release", "docs"]);
+}
+
+#[test]
+fn one_shortest_path_uses_record_names_and_ignores_management() {
+    let file = Path::new("catalog.toml");
+    assert_eq!(
+        query(file, &["path", "release", "README.md"]),
+        "release\tfront-page\tREADME.md\n"
+    );
+    assert_eq!(
+        query(file, &["path", "docs", "LICENSE-MIT"]),
+        "docs\tdownloads\trelease\nrelease\tterms\tlicenses\nlicenses\tmit\tLICENSE-MIT\n"
+    );
+    assert_eq!(
+        query(file, &["path", "docs", "docs"]),
+        "docs\tdownloads\trelease\nrelease\tmanuals\tdocs\n"
+    );
+    assert_eq!(query(file, &["path", "release", "src/main.rs"]), "");
+    assert_eq!(query(file, &["path", "maintainers", "README.md"]), "");
+    rejects(file, &["path", "docs", "missing"]);
+    rejects(file, &["path", "README.md", "docs"]);
+}
+
+#[test]
+fn impact_only_reports_files_lost_at_each_step_and_never_saves() {
+    let file = Path::new("catalog.toml");
+    let original = fs::read(file).unwrap();
+    for cmd in ["impact", "impact-check"] {
+        assert_eq!(
+            query(
+                file,
+                &[
+                    cmd,
+                    "release",
+                    "quick-start",
+                    "front-page",
+                    "terms",
+                    "manuals",
+                    "downloads",
+                    "mit"
+                ]
+            ),
+            "quick-start\tunchanged\nfront-page\tunchanged\nterms\tlost\tLICENSE-APACHE\nterms\tlost\tLICENSE-MIT\nmanuals\tlost\tCHANGELOG.md\nmanuals\tlost\tREADME.md\ndownloads\tunchanged\nmit\tunchanged\n"
+        );
+        rejects(file, &[cmd, "release"]);
+        rejects(file, &[cmd, "release", "terms", "terms"]);
+        rejects(file, &[cmd, "release", "terms", "missing"]);
+        rejects(file, &[cmd, "README.md", "terms"]);
+    }
+    assert_eq!(fs::read(file).unwrap(), original);
 }

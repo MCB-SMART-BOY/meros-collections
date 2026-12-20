@@ -9,8 +9,8 @@
 安装稳定版 Rust、Cargo 和 Git。在空目录运行以下命令。
 
 ```sh
-cargo install meros-collections --version 0.1.0 --locked
-git clone --depth 1 --branch v0.1.0 https://github.com/MCB-SMART-BOY/meros-collections.git
+cargo install meros-collections --version '=0.1.1' --locked
+git clone --depth 1 --branch v0.1.1 https://github.com/MCB-SMART-BOY/meros-collections.git
 cd meros-collections
 meros-collections catalog.toml check .
 ```
@@ -50,6 +50,34 @@ README.md
 
 `docs` 又引用了 `release`。用 `reachable release` 能看到这条回路上的起点 `collection release`，每个可达项只出现一次。`files` 只输出其中的文件路径，每行一条。清单中还有一份 `src/main.rs`，它只登记了维护责任，未被发布包收录。
 
+### 比较清单中的两个集合
+
+同一对集合可以比较一层成员，也可以比较最终发布的文件。把下表中的参数放在 `meros-collections catalog.toml` 之后。
+
+| 参数 | 示例结果 |
+| --- | --- |
+| `union direct release docs` | 三个子集合和三个文件，README 只出现一次 |
+| `intersection direct release docs` | 只有 `file README.md` |
+| `difference direct release docs` | 两个子集合 `docs`、`licenses` 和文件 `Cargo.toml` |
+| `intersection files release docs` | 上面的五个可达文件，两边可以相互到达 |
+| `difference files release licenses` | `CHANGELOG.md`、`Cargo.toml` 和 `README.md` |
+
+`direct` 保留对象种类。`files` 从两边分别递归展开，去掉集合后才比较。差集按左边减右边计算。多个记录指向同一成员时，集合运算仍然只算一个成员。
+
+### 文件是通过哪条路径进来的
+
+```sh
+meros-collections catalog.toml path docs LICENSE-MIT
+```
+
+```text
+docs	downloads	release
+release	terms	licenses
+licenses	mit	LICENSE-MIT
+```
+
+每行依次给出来源集合、收录记录名和成员，用制表符分隔。`path` 按经过的收录次数找一条最短路径。步数相同时，按沿途记录名序列的字典序选择。查询起点自身时，至少需要一条边。查不到时输出为空。给文件登记维护责任不会产生收录路径。
+
 ### 谁收录、谁负责
 
 | 命令 | 结果 |
@@ -85,6 +113,23 @@ meros-collections two.toml files release
 
 第一步输出 `withdrawn quick-start direct=true`，因为首页仍然收录了 README。第二步输出 `withdrawn front-page direct=false`。此时直接收录 README 的集合只剩 `docs`。`release` 仍可通过 `docs` 找到它，所以最后一条命令输出的五个文件保持不变。两次撤回都保留原清单、项目文件和维护责任。
 
+### 在撤回前预览影响
+
+```sh
+meros-collections catalog.toml impact release quick-start front-page terms manuals
+```
+
+```text
+quick-start	unchanged
+front-page	unchanged
+terms	lost	LICENSE-APACHE
+terms	lost	LICENSE-MIT
+manuals	lost	CHANGELOG.md
+manuals	lost	README.md
+```
+
+程序只读一次清单，按命令行的顺序在内存中逐条撤回。每步仅列出从上一步到当前这一步刚失去的文件。`unchanged` 指可达文件集合保持不变，直接成员和最短路径仍可能改变。上例直到移除 `manuals` 才失去 README。将命令改成 `impact-check` 可在每步额外完整展开一次，核对从起点出发能覆盖的集合和文件。覆盖计算始终包含起点本身。记录不存在、重复撤回或核对失败时，命令以错误退出并且不输出部分结果。两个命令都不会写入清单。
+
 ## 编写自己的清单
 
 ```toml
@@ -102,15 +147,17 @@ intro = ["release", "README.md"]
 - 文件名使用相对路径，目录用 `/` 分隔。禁止空路径段、`.`、`..`、反斜杠和冒号。`check <根目录>` 按系统规则跟随符号链接，只检查文件类型。其他命令仅依据清单查询，不访问所列文件。
 - 可选的 `[records]` 每行用一个唯一的记录名指向一对已声明的对象，第一项为集合，第二项为文件或集合。允许多条记录指向同一对对象，允许自引用和相互引用。
 - 可选的 `[owners]` 按文件列出一个或多个负责集合，同一集合名不能重复。没有负责集合的文件直接省略这一行。责任仅供查询，不沿集合传递，也不更改文件权限。
-- 查询按输出行排序。没有匹配项时标准输出为空。清单无效、引用不存在、文件检查失败或命令参数错误时，程序在标准错误中说明原因并返回 1。`withdraw` 只创建新文件，拒绝覆盖已有路径。
+- 列表按输出行排序。路径按步输出，影响预览按撤回顺序输出，每步内按路径排序。没有匹配项时标准输出为空。清单无效、引用不存在、文件检查失败或命令参数错误时，程序在标准错误中说明原因并返回 1。`withdraw` 只创建新文件，拒绝覆盖已有路径。
 
 ## 实现与验证
 
-[目录实现](src/catalog.rs) 使用 [Meros](https://github.com/MCB-SMART-BOY/meros) 0.4.2。每次运行从清单建立内存 Store。文件是数据对象，集合是 Scope。`ObjectMap` 将清单中的名称映射到本次运行的对象编号。跨运行使用记录名定位收录。
+[目录实现](src/catalog.rs) 使用 [Meros](https://github.com/MCB-SMART-BOY/meros) 0.4.3。每次运行用一份 `Model` 声明文件类型、收录和维护关系，创建内存 Store 后按清单重建。文件是数据对象，集合是 Scope。`ObjectMap` 将清单中的名称映射到本次运行的对象编号。跨运行使用文件路径、集合名和记录名定位业务对象。
+
+集合运算直接复用 Meros 的 `ScopeView`，不会创建临时集合对象。路径搜索按收录关系广度优先遍历，每个集合最多展开一次。
 
 `catalog.inclusion` 的每条关系保留独立身份，同一对端点在 Scope 中只有一个直接成员。撤回时，`ObjectMap::commit` 协调记录名与 Store 事务，移除指定关系，并在最后一条同端点记录消失时移除直接成员。事务只覆盖内存变更，写出新清单是单独的文件操作。`catalog.management` 单独保存维护责任。直接反查使用 `Query::scopes_containing`，递归查询使用 `Store::reachable`。
 
-在源码根目录运行以下命令。测试覆盖关系身份、循环、自引用、无效引用、文件检查、撤回后重新加载和拒绝覆盖。
+在源码根目录运行以下命令。测试覆盖关系身份、集合运算、循环路径、撤回后重新加载、增量计算、错误输入和拒绝覆盖。
 
 ```sh
 cargo fmt --check
@@ -130,6 +177,30 @@ out=$(mktemp -d) || exit 1
 git -c core.quotePath=false ls-files | LC_ALL=C sort > "$out/expected"
 meros-collections catalog.toml files repo > "$out/listed"
 diff -u "$out/expected" "$out/listed"
+```
+
+### 哪些撤回值得增量计算
+
+[影响计算](src/catalog/impact.rs) 只服务于同一清单、同一起点下的连续撤回。它记录可达集合之间的边，以及每个文件被多少个可达集合直接收录。撤回同一对端点的最后一条记录才会改变直接成员。文件变更只更新相应计数。子集合断开时重新遍历集合间的边，再检查刚失去的集合中的文件。这样，即使一组集合内部互相引用，失去从起点进入这组集合的最后一条路径后也会被正确移除。
+
+自动化测试对 12 条记录轮换撤回顺序。每个顺序都从原清单开始，每一步从删去对应记录的 TOML 重新构建 Store。12 组共 144 步，增量结果与重建后的文件差集逐步一致，文件维护责任也保留。另一个测试交换集合和文件在清单中的顺序，让本地编号发生变化，按名称查询仍得到同一路径和负责人。
+
+另一组计时使用四个 Git 标签的 1,404 个文件。Meros v0.4.2、mcbtodo v0.7.2、meros-repo-index v0.2.1 和 meros-collections v0.1.0 各自组成一个子集合，`release` 收录四者。`docs` 收录四份 README，与 `release` 相互引用，也引用自身。`release` 另有两条收录 Meros README 的记录。共 8 个集合、1,417 条收录、两项独立维护责任。收录和责任都由试验设置。
+
+| 从 release 撤回 | 失去文件 | 增量计算 | 每步完整展开并取差集 |
+| --- | ---: | ---: | ---: |
+| Meros 排在第一位的文件 | 1 | 6.8 µs | 133.8 µs |
+| 逐条撤回 Meros 按 Git 路径排序的前 256 个文件 | 255 | 0.318 ms | 27.927 ms |
+| 一次移除 mcbtodo 子集合 | 944 | 77.7 µs | 62.5 µs |
+
+在 Linux ARM64、Rust 1.100.1、release 构建中交替运行两种实现，分别预热一次后取 15 次的中位数。表中时间包括事务撤回及每步计算失去的文件编号，排除清单解析、初始覆盖构建和终端输出。初始构建增量状态约需 84–87 µs，首次完整展开文件约需 115–117 µs。完整计算每步使用 `Store::reachable` 提取文件并与前一步做差集，在计时结束后，两个独立的 Store 分别将编号转回文件路径，再逐步比对每次失去的文件。`impact-check` 同时运行两种检查，不能当作单独完整重算的耗时。
+
+连续撤回少量文件适合复用覆盖状态。一次移除较大的子集合时，增量路径需要逐项扣除原有计数，本例中完整展开剩余成员更快。上述数字只反映本次数据和环境。
+
+要复跑[这组计时](src/catalog/impact/measure.rs)，请将 `MEROS_PROJECTS` 设为四个本地 Git 仓库的父目录。子目录名需与仓库名一致，每个仓库应含上文对应的标签。测试直接用 `git ls-tree` 读取文件清单，不会切换工作分支。每行的四个纳秒数依次表示增量初始化、增量更新、首次完整展开和逐步完整重算。
+
+```sh
+MEROS_PROJECTS="$HOME/Projects" cargo test --release --locked --bin meros-collections measure_coverage -- --ignored --nocapture
 ```
 
 ## 许可证

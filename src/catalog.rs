@@ -1,8 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+mod impact;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 use meros::query::Query;
-use meros::{Links, ObjectId, ObjectMap, Objects, Provenance::Declared, RoleTarget, Store};
+use meros::{
+    Links, Model, ObjectId, ObjectMap, Objects, Provenance::Declared, RoleTarget, ScopeView, Store,
+};
 use serde::Deserialize;
 
 use crate::Result;
@@ -28,6 +32,12 @@ pub struct Catalog {
     records: ObjectMap<String>,
 }
 
+pub struct Withdrawal {
+    scope: ObjectId,
+    member: ObjectId,
+    pub retained: bool,
+}
+
 fn validate_name(name: &str) -> Result<()> {
     if name.is_empty() || name.trim() != name || name.contains(char::is_control) {
         return Err(format!("invalid name {name:?}").into());
@@ -38,10 +48,11 @@ fn validate_name(name: &str) -> Result<()> {
 impl Catalog {
     pub fn parse(text: &str) -> Result<Self> {
         let manifest: Manifest = toml_edit::de::from_str(text)?;
-        let mut store = Store::new();
-        FILES.register(&mut store)?;
-        RECORDS.register_roles(&mut store, RoleTarget::AnyScope, RoleTarget::Any)?;
-        MANAGES.register_roles(&mut store, RoleTarget::AnyScope, FILES.role())?;
+        let mut store = Model::new()
+            .objects(FILES)
+            .links(RECORDS, RoleTarget::AnyScope, RoleTarget::Any)
+            .links(MANAGES, RoleTarget::AnyScope, FILES.role())
+            .store()?;
 
         let mut items = ObjectMap::new();
         for name in manifest.collections {
@@ -145,26 +156,106 @@ impl Catalog {
             .ok_or_else(|| "unnamed item".into())
     }
 
+    /// Use a single read view. Neither input nor result creates new scopes.
+    fn view(&self, mode: &str, name: &str) -> Result<ScopeView> {
+        let scope = self.collection(name)?;
+        match mode {
+            "direct" => Ok(self.store.view(scope)?),
+            "files" => Ok(ScopeView::from_members(
+                self.store
+                    .reachable(scope)?
+                    .into_iter()
+                    .filter(|&id| !self.store.is_scope(id)),
+            )),
+            _ => Err(format!("expected direct or files, got {mode:?}").into()),
+        }
+    }
+
+    fn labels(
+        &self,
+        members: impl IntoIterator<Item = ObjectId>,
+        files_only: bool,
+    ) -> Result<Vec<String>> {
+        let mut rows = Vec::new();
+        for id in members {
+            let label = self.name(id)?;
+            if files_only {
+                rows.push(label.to_owned());
+            } else if self.store.is_scope(id) {
+                rows.push(format!("collection {label}"));
+            } else {
+                rows.push(format!("file {label}"));
+            }
+        }
+        rows.sort_unstable();
+        Ok(rows)
+    }
+
+    pub fn combine(&self, operation: &str, mode: &str, a: &str, b: &str) -> Result<Vec<String>> {
+        let left = self.view(mode, a)?;
+        let right = self.view(mode, b)?;
+        let result = match operation {
+            "union" => left.union(&right),
+            "intersection" => left.intersection(&right),
+            "difference" => left.difference(&right),
+            _ => return Err(format!("unknown set operation {operation:?}").into()),
+        };
+        self.labels(result.iter(), mode == "files")
+    }
+
+    /// Search inclusion records so each step can name the actual reason for
+    /// membership. A path back to the starting scope must use at least one edge.
+    pub fn path(&self, from: &str, to: &str) -> Result<Vec<String>> {
+        let start = self.collection(from)?;
+        let goal = self.item(to)?;
+        let mut queue = VecDeque::from([start]);
+        let mut previous = BTreeMap::new();
+        'search: while let Some(scope) = queue.pop_front() {
+            let mut edges = Vec::new();
+            for (id, next) in RECORDS.targets(&self.store, scope)? {
+                if next == goal || self.store.is_scope(next) {
+                    let key = self.records.key(id.object_id()).ok_or("unnamed record")?;
+                    edges.push((key, next));
+                }
+            }
+            edges.sort_unstable();
+            for (key, next) in edges {
+                if next == goal {
+                    previous.insert(next, (scope, key));
+                    break 'search;
+                }
+                if next != start && !previous.contains_key(&next) {
+                    previous.insert(next, (scope, key));
+                    queue.push_back(next);
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        let mut member = goal;
+        while let Some(&(scope, key)) = previous.get(&member) {
+            rows.push(format!(
+                "{}\t{key}\t{}",
+                self.name(scope)?,
+                self.name(member)?
+            ));
+            if scope == start {
+                break;
+            }
+            member = scope;
+        }
+        rows.reverse();
+        Ok(rows)
+    }
+
     pub fn query(&self, command: &str, name: &str) -> Result<Vec<String>> {
         let mut rows = Vec::new();
         let db = &self.store;
         match command {
-            "direct" | "reachable" | "files" => {
-                let scope = self.collection(name)?;
-                let members = if command == "direct" {
-                    Query::new(db).scope_members(scope)?
-                } else {
-                    db.reachable(scope)?.into_iter().collect()
-                };
-                for id in members {
-                    let label = self.name(id)?;
-                    match (command, db.is_scope(id)) {
-                        ("files", true) => {}
-                        ("files", false) => rows.push(label.to_owned()),
-                        (_, true) => rows.push(format!("collection {label}")),
-                        (_, false) => rows.push(format!("file {label}")),
-                    }
-                }
+            "direct" => return self.labels(db.members(self.collection(name)?)?, false),
+            "reachable" => return self.labels(db.reachable(self.collection(name)?)?, false),
+            "files" => {
+                let members = db.reachable(self.collection(name)?)?;
+                return self.labels(members.into_iter().filter(|&id| !db.is_scope(id)), true);
             }
             "parents" => {
                 for scope in Query::new(db).scopes_containing(self.item(name)?)? {
@@ -194,22 +285,26 @@ impl Catalog {
     }
 
     /// The last inclusion for one pair also removes the direct scope member.
-    pub fn withdraw(&mut self, key: &str) -> Result<bool> {
+    pub fn withdraw(&mut self, key: &str) -> Result<Withdrawal> {
         let receipt = self
             .records
-            .commit(&mut self.store, |tx, keys| -> Result<bool> {
+            .commit(&mut self.store, |tx, keys| -> Result<Withdrawal> {
                 let id = keys
                     .id(key)
                     .ok_or_else(|| format!("unknown record {key:?}"))?;
                 let (scope, member) = RECORDS.endpoints(tx, id)?.ok_or("invalid inclusion")?;
                 keys.remove(tx, key)?;
                 let retained = RECORDS
-                    .targets(tx, scope)?
-                    .any(|(_, target)| target == member);
+                    .sources(tx, member)?
+                    .any(|(_, source)| source == scope);
                 if !retained {
                     tx.remove_member(scope, member)?;
                 }
-                Ok(retained)
+                Ok(Withdrawal {
+                    scope,
+                    member,
+                    retained,
+                })
             })?;
         Ok(receipt.value)
     }
@@ -234,7 +329,7 @@ mod tests {
             );
         }
 
-        assert!(catalog.withdraw("quick-start")?);
+        assert!(catalog.withdraw("quick-start")?.retained);
         assert!(!catalog.store.exists(second));
         assert_eq!(
             RECORDS.endpoints(&catalog.store, first)?,
@@ -243,7 +338,7 @@ mod tests {
         assert!(catalog.store.contains_member(release, readme)?);
         assert!(catalog.withdraw("quick-start").is_err());
 
-        assert!(!catalog.withdraw("front-page")?);
+        assert!(!catalog.withdraw("front-page")?.retained);
         assert!(!catalog.store.contains_member(release, readme)?);
         assert!(catalog.store.reachable(release)?.contains(&readme));
         assert_eq!(catalog.query("parents", "README.md")?, ["docs"]);
@@ -261,9 +356,43 @@ mod tests {
         assert_eq!(catalog.query("reachable", "a")?, ["collection a"]);
         assert_eq!(catalog.query("parents", "a")?, ["a"]);
         assert!(catalog.query("reachable", "b")?.is_empty());
-        assert!(!catalog.withdraw("self")?);
+        assert!(!catalog.withdraw("self")?.retained);
         assert!(catalog.query("reachable", "a")?.is_empty());
         assert_ne!(catalog.collection("a")?, catalog.collection("b")?);
+        Ok(())
+    }
+
+    #[test]
+    fn rebuilding_with_changed_local_ids_keeps_paths_and_owners_by_name() -> Result<()> {
+        let links = r#"
+            [records]
+            self = ["a", "a"]
+            second = ["a", "b"]
+            first = ["a", "c"]
+            other = ["b", "x"]
+            path = ["c", "x"]
+            [owners]
+            x = ["b", "c"]
+        "#;
+        let before = Catalog::parse(&format!(
+            "collections=['a','b','c']\nfiles=['x','y']{links}"
+        ))?;
+        let mut after = Catalog::parse(&format!(
+            "collections=['b','c','a']\nfiles=['y','x']{links}"
+        ))?;
+        assert_ne!(before.file("x")?, after.file("x")?);
+        assert_ne!(before.collection("a")?, after.collection("a")?);
+        assert_eq!(before.path("a", "x")?, ["a\tfirst\tc", "c\tpath\tx"]);
+        assert_eq!(before.path("a", "x")?, after.path("a", "x")?);
+        assert_eq!(after.path("a", "a")?, ["a\tself\ta"]);
+        assert!(after.path("b", "b")?.is_empty());
+        assert_eq!(after.query("owners", "x")?, ["b", "c"]);
+        after.withdraw("first")?;
+        assert_eq!(after.path("a", "x")?, ["a\tsecond\tb", "b\tother\tx"]);
+        after.withdraw("second")?;
+        assert!(after.path("a", "x")?.is_empty());
+        assert_eq!(before.query("owners", "x")?, after.query("owners", "x")?);
+        assert_eq!(after.query("parents", "x")?, ["b", "c"]);
         Ok(())
     }
 
