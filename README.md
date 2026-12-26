@@ -4,13 +4,15 @@
 
 下例按团队的交付计划组织文件。实际发布的 crate 内容由 [Cargo.toml](Cargo.toml) 中的 `include` 决定。
 
+从 0.1.0、0.1.1 或 0.1.2 升级到 0.1.3 后，可以直接沿用原 TOML 清单。命令、成功输出和排序规则保持不变。新版会更严格地核对撤回结果，并在写完新清单后才创建目标文件。
+
 ## 先试本仓库的清单
 
 安装稳定版 Rust、Cargo 和 Git。在空目录运行以下命令。
 
 ```sh
-cargo install meros-collections --version '=0.1.2' --locked
-git clone --depth 1 --branch v0.1.2 https://github.com/MCB-SMART-BOY/meros-collections.git
+cargo install meros-collections --version '=0.1.3' --locked
+git clone --depth 1 --branch v0.1.3 https://github.com/MCB-SMART-BOY/meros-collections.git
 cd meros-collections
 meros-collections catalog.toml check .
 ```
@@ -88,7 +90,20 @@ licenses	mit	LICENSE-MIT
 | `meros-collections catalog.toml direct maintainers` | 输出为空，该集合没有直接成员 |
 | `meros-collections catalog.toml parents LICENSE-MIT` | 只有 `licenses`，即使 `release` 递归可达该文件 |
 
-### 撤回两次收录
+### 撤回两条直接记录和最后一条间接路径
+
+下图只画出与 README 有关的收录路径和维护责任。实线标出收录记录名，虚线表示维护责任。
+
+```mermaid
+flowchart LR
+    release -->|quick-start| readme[README.md]
+    release -->|front-page| readme
+    release -->|manuals| docs
+    docs -->|downloads| release
+    docs -->|overview| readme
+    docs -. 维护 .-> readme
+    maintainers -. 维护 .-> readme
+```
 
 ```sh
 meros-collections catalog.toml records release
@@ -102,16 +117,25 @@ quick-start	README.md
 terms	licenses
 ```
 
-`records` 的两列用制表符分隔。同一份 README 分别用作项目首页和快速入门，有两个独立的记录名。先撤回快速入门，再撤回首页。以下命令需要两个尚不存在的文件名。
+`records` 的两列用制表符分隔。同一份 README 分别用作项目首页和快速入门，有两个独立的记录名。以下命令依次撤回快速入门、首页和指向文档集合的收录。三个输出文件名都必须尚不存在。
 
 ```sh
 meros-collections catalog.toml withdraw quick-start one.toml
 meros-collections one.toml withdraw front-page two.toml
-meros-collections two.toml parents README.md
-meros-collections two.toml files release
+meros-collections two.toml path release README.md
+meros-collections two.toml withdraw manuals three.toml
+meros-collections three.toml files release
+meros-collections three.toml parents README.md
+meros-collections three.toml owners README.md
 ```
 
-第一步输出 `withdrawn quick-start direct=true`，因为首页仍然收录了 README。第二步输出 `withdrawn front-page direct=false`。此时直接收录 README 的集合只剩 `docs`。`release` 仍可通过 `docs` 找到它，所以最后一条命令输出的五个文件保持不变。两次撤回都保留原清单、项目文件和维护责任。
+| 撤回的记录 | 回执 | 从 `release` 到 README 的剩余路径 | 本步失去的文件 |
+| --- | --- | --- | --- |
+| `quick-start` | `direct=true` | `front-page` 和经 `docs` 的路径 | 无 |
+| `front-page` | `direct=false` | `manuals` → `docs` → `overview` | 无 |
+| `manuals` | `direct=false` | 无 | `CHANGELOG.md` 和 `README.md` |
+
+回执的 `direct` 表示刚撤回的那对端点之间是否还有收录记录。第三步撤回的是 `release` 对 `docs` 的收录。`release` 可达的文件只剩 `Cargo.toml` 和两份许可证。README 仍是 `docs` 的直接成员，负责人仍为 `docs` 和 `maintainers`。每一步都保留前一份清单和项目文件。
 
 ### 在撤回前预览影响
 
@@ -128,7 +152,9 @@ manuals	lost	CHANGELOG.md
 manuals	lost	README.md
 ```
 
-程序只读一次清单，按命令行的顺序在内存中逐条撤回。每步仅列出从上一步到当前这一步刚失去的文件。`unchanged` 指可达文件集合保持不变，直接成员和最短路径仍可能改变。上例直到移除 `manuals` 才失去 README。将命令改成 `impact-check` 可在每步额外完整展开一次，核对从起点出发能覆盖的集合和文件。覆盖计算始终包含起点本身。记录不存在、重复撤回或核对失败时，命令以错误退出并且不输出部分结果。两个命令都不会写入清单。
+程序只读一次清单，按命令行的顺序在内存中逐条撤回。每步仅列出从上一步到当前这一步刚失去的文件。`unchanged` 指可达文件集合保持不变，直接成员和最短路径仍可能改变。上例直到移除 `manuals` 才失去 README。
+
+将命令改成 `impact-check` 可在撤回前和每一步之后，按清单中的记录名与端点独立重建集合关系。它核对直接成员、递归可达项、每个文件的可达父集合数、维护责任和逐步失去的文件列表。覆盖计算始终包含起点本身，`reachable` 只在有回路时列出起点。记录不存在、重复撤回或核对失败时，命令以错误退出并且不输出部分结果。两个命令都不会写入清单。
 
 ## 编写自己的清单
 
@@ -151,11 +177,13 @@ intro = ["release", "README.md"]
 
 ## 实现与验证
 
-[目录实现](src/catalog.rs) 使用 [Meros](https://github.com/MCB-SMART-BOY/meros) 0.4.5。每次运行用一份 `Model` 声明文件类型、收录和维护关系，创建内存 Store 后按清单重建。文件是数据对象，集合是 Scope。`ObjectMap` 将清单中的名称映射到本次运行的对象编号。跨运行使用文件路径、集合名和记录名定位业务对象。
+[目录实现](src/catalog.rs) 使用 [Meros](https://github.com/MCB-SMART-BOY/meros)，具体依赖版本见 [Cargo.lock](Cargo.lock)。每次运行用一份 `Model` 声明文件类型、收录和维护关系，创建内存 Store 后按清单重建。文件是数据对象，集合是 Scope。`ObjectMap` 将清单中的名称映射到本次运行的对象编号。跨运行使用文件路径、集合名和记录名定位业务对象。
 
 集合运算直接复用 Meros 的 `ScopeView`，不会创建临时集合对象。路径搜索按收录关系广度优先遍历，每个集合最多展开一次。
 
 `catalog.inclusion` 的每条关系保留独立身份，同一对端点在 Scope 中只有一个直接成员。撤回时，`ObjectMap::commit` 协调记录名与 Store 事务，移除指定关系，并在最后一条同端点记录消失时移除直接成员。事务只覆盖内存变更，写出新清单是单独的文件操作。`catalog.management` 单独保存维护责任。直接反查使用 `Query::scopes_containing`，递归查询使用 `Store::reachable`。
+
+`withdraw` 先在内存中编辑 TOML，重新解析并确认只移除了指定记录。随后通过 `tempfile` 在目标目录暂存并同步内容，使用 `persist_noclobber` 写到新名称。写入失败时不会把半份清单放到目标路径。若其他进程先创建了同名文件，命令会返回错误并保留已有文件。目标目录必须可写。文件系统需要支持在重命名时拒绝覆盖已有路径，或支持硬链接。进程被强制终止可能留下临时文件，此机制也不保证断电后目录项持久化。
 
 ### 开发检查
 
@@ -180,7 +208,9 @@ cargo +stable xtask release-check
 cargo +stable xtask replay --repo ../meros --before v0.4.2 --after v0.4.3
 ```
 
-`replay` 用 `git ls-tree` 读取两版文件，在临时目录把每一版建成独立子集合，用当前 CLI 核对直接交集、可达文件的交集、并集和双向差集。每个非空版本抽查一条收录路径，优先选内容发生变化的共享路径。随后按两种顺序逐一撤回两个版本，将 `impact` 和逐步完整重算的 `impact-check` 分别与 Git 路径差集核对。任何一项不符都会返回失败。整个过程不切换检出版本。
+`replay` 用 `git ls-tree` 读取两版文件，在临时目录把每一版建成独立子集合，用当前 CLI 核对直接交集、可达文件的交集、并集和双向差集。每个非空版本抽查一条收录路径，优先选内容发生变化的共享路径。每版的集合与其文件集合互相引用。按两种顺序逐一撤回两个版本，将 `impact` 和 `impact-check` 分别与 Git 路径差集核对，确认断开的环不会保留文件。
+
+并集非空时，再为一个真实路径添加两条直接记录和两个维护者，经版本集合保留间接路径。先撤直接记录和先撤间接路径两种顺序都要通过预览核对。另按第一种顺序逐步写出三份新清单，每次回读核对记录、直接成员、全部可达文件和双向维护查询。验证清单仅用于模拟收录和责任，Git 提供路径及内容标识。整个过程不切换检出版本，任何一项不符都会返回失败。
 
 首行列出两版文件数、共享路径数、内容不变和变化的数量、新增、删除及并集大小。后续按行列出增删路径和同路径内容变化的两版 blob ID。只统计 Git blob，包含符号链接，跳过子模块。只改文件模式不算内容变化，改名按删除和新增处理。路径必须是符合本清单规则的 UTF-8 字符串。比较多个仓库时逐仓调用这条命令即可。
 
@@ -215,7 +245,9 @@ diff -u "$out/expected" "$out/listed"
 
 [影响计算](src/catalog/impact.rs) 只服务于同一清单、同一起点下的连续撤回。它记录可达集合之间的边，以及每个文件被多少个可达集合直接收录。撤回同一对端点的最后一条记录才会改变直接成员。文件变更只更新相应计数。子集合断开时重新遍历集合间的边，再检查刚失去的集合中的文件。这样，即使一组集合内部互相引用，失去从起点进入这组集合的最后一条路径后也会被正确移除。
 
-自动化测试对 12 条记录轮换撤回顺序。每个顺序都从原清单开始，每一步从删去对应记录的 TOML 重新构建 Store。12 组共 144 步，增量结果与重建后的文件差集逐步一致，文件维护责任也保留。另一个测试交换集合和文件在清单中的顺序，让本地编号发生变化，按名称查询仍得到同一路径和负责人。
+[独立对照](src/catalog/impact/reference.rs) 从剩余清单按名称重建直接成员和可达范围，计算预期结果时不读取 Meros Store 或增量缓存。普通 `impact` 跳过这项额外工作。
+
+自动化测试对 12 条记录轮换撤回顺序。每个顺序都从原清单开始，每一步从删去对应记录的 TOML 重新构建 Store。12 组共 144 步，增量结果与重建后的文件差集逐步一致，文件维护责任也保留。CLI 测试还覆盖上面三条记录的全部六种排列，逐次写出、回读和比对原件。另一个测试交换集合和文件在清单中的顺序，让本地编号发生变化，按名称查询仍得到同一路径和负责人。
 
 另一组计时使用四个 Git 标签的 1,404 个文件。Meros v0.4.2、mcbtodo v0.7.2、meros-repo-index v0.2.1 和 meros-collections v0.1.0 各自组成一个子集合，`release` 收录四者。`docs` 收录四份 README，与 `release` 相互引用，也引用自身。`release` 另有两条收录 Meros README 的记录。共 8 个集合、1,417 条收录、两项独立维护责任。收录和责任都由试验设置。
 
@@ -225,7 +257,7 @@ diff -u "$out/expected" "$out/listed"
 | 逐条撤回 Meros 按 Git 路径排序的前 256 个文件 | 255 | 0.318 ms | 27.927 ms |
 | 一次移除 mcbtodo 子集合 | 944 | 77.7 µs | 62.5 µs |
 
-在 Linux ARM64、Rust 1.100.1、release 构建中交替运行两种实现，分别预热一次后取 15 次的中位数。表中时间包括事务撤回及每步计算失去的文件编号，排除清单解析、初始覆盖构建和终端输出。初始构建增量状态约需 84–87 µs，首次完整展开文件约需 115–117 µs。完整计算每步使用 `Store::reachable` 提取文件并与前一步做差集，在计时结束后，两个独立的 Store 分别将编号转回文件路径，再逐步比对每次失去的文件。`impact-check` 同时运行两种检查，不能当作单独完整重算的耗时。
+在 Linux ARM64、Rust 1.100.1、release 构建中交替运行两种实现，分别预热一次后取 15 次的中位数。表中时间包括事务撤回及每步计算失去的文件编号，排除清单解析、初始覆盖构建和终端输出。初始构建增量状态约需 84–87 µs，首次完整展开文件约需 115–117 µs。完整计算每步使用 `Store::reachable` 提取文件并与前一步做差集，在计时结束后，两个独立的 Store 分别将编号转回文件路径，再逐步比对每次失去的文件。表中为早期计时记录。0.1.3 的 `impact-check` 还会按原清单独立重建，计时测试不包含该额外检查。
 
 连续撤回少量文件适合复用覆盖状态。一次移除较大的子集合时，增量路径需要逐项扣除原有计数，本例中完整展开剩余成员更快。上述数字只反映本次数据和环境。
 
