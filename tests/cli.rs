@@ -106,10 +106,8 @@ fn check_reloaded_release(file: &Path, remaining: &[&str]) {
 
 #[test]
 fn withdrawals_preserve_originals_and_match_reloaded_catalogs_in_every_order() {
-    let dir = std::path::absolute(std::env::temp_dir())
-        .unwrap()
-        .join(format!("meros-collections-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
     let root = dir.to_str().unwrap();
     let source = dir.join("original.toml");
     let rejected = dir.join("rejected.toml");
@@ -206,7 +204,59 @@ fn withdrawals_preserve_originals_and_match_reloaded_catalogs_in_every_order() {
             );
         }
     }
-    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(fs::read_dir(dir).unwrap().count(), protected.len());
+}
+
+#[test]
+fn competing_withdrawals_publish_one_complete_catalog_without_overwriting_links() {
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    let source = dir.join("catalog.toml");
+    let original = include_bytes!("../catalog.toml");
+    fs::write(&source, original).unwrap();
+    fs::hard_link(&source, dir.join("alias")).unwrap();
+    rejects(&source, &["withdraw", "quick-start", "alias"]);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("missing", dir.join("dangling")).unwrap();
+        rejects(&source, &["withdraw", "quick-start", "dangling"]);
+        assert_eq!(
+            fs::read_link(dir.join("dangling")).unwrap(),
+            Path::new("missing")
+        );
+        assert!(!dir.join("missing").exists());
+    }
+
+    let before = fs::read_dir(dir).unwrap().count();
+    let writers: Vec<_> = (0..4)
+        .map(|_| {
+            Command::new(env!("CARGO_BIN_EXE_meros-collections"))
+                .current_dir(dir)
+                .args(["catalog.toml", "withdraw", "quick-start", "saved.toml"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let mut successes = 0;
+    for writer in writers {
+        let output = writer.wait_with_output().unwrap();
+        if output.status.success() {
+            successes += 1;
+            assert_eq!(output.stdout, b"withdrawn quick-start direct=true\n");
+            assert!(output.stderr.is_empty());
+        } else {
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty());
+            assert!(!output.stderr.is_empty());
+        }
+    }
+    assert_eq!(successes, 1);
+    check_reloaded_release(&dir.join("saved.toml"), &["front-page", "manuals"]);
+    assert_eq!(fs::read(&source).unwrap(), original);
+    assert_eq!(fs::read(dir.join("alias")).unwrap(), original);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), before + 1);
 }
 
 #[test]

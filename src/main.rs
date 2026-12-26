@@ -1,7 +1,7 @@
 mod catalog;
 
 use std::env;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -31,6 +31,30 @@ meros-collections <清单.toml> <命令> <参数>
 meros-collections catalog.toml intersection direct docs release
 meros-collections catalog.toml impact release quick-start front-page manuals";
 
+/// Finish the write beside the requested output. A competing creator wins
+/// without being overwritten, even if it appears during the write.
+fn save_new(
+    destination: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let parent = destination.parent().unwrap_or(Path::new("."));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".meros-collections-");
+    #[cfg(unix)]
+    {
+        // Keep the same umask-filtered permissions as File::create_new.
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut pending = builder.tempfile_in(parent)?;
+    write(pending.as_file_mut())?;
+    pending.as_file().sync_all()?;
+    pending
+        .persist_noclobber(destination)
+        .map_err(|err| err.error)?;
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let args = env::args_os()
         .skip(1)
@@ -58,10 +82,11 @@ fn run() -> Result<()> {
                 }
                 ("withdraw", [destination]) => {
                     let retained = catalog.withdraw(name)?.retained;
-                    let output = manifest.without_record(&text, name)?;
-                    let mut file = File::create_new(destination)
-                        .map_err(|error| format!("{destination}: {error}"))?;
-                    file.write_all(output.as_bytes())?;
+                    let edited = manifest.without_record(&text, name)?;
+                    save_new(Path::new(destination), |file| {
+                        file.write_all(edited.as_bytes())
+                    })
+                    .map_err(|error| format!("{destination}: {error}"))?;
                     vec![format!("withdrawn {name} direct={retained}")]
                 }
                 (
@@ -87,4 +112,21 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[test]
+fn interrupted_write_leaves_the_destination_available_for_retry() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let dest = dir.path().join("result.toml");
+    let error = save_new(&dest, |file| {
+        file.write_all(b"partial")?;
+        assert!(!dest.try_exists()?);
+        Err(io::ErrorKind::StorageFull.into())
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+    assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+    save_new(&dest, |file| file.write_all(b"complete"))?;
+    assert_eq!(fs::read(dest)?, b"complete");
+    Ok(())
 }
