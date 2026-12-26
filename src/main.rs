@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use catalog::Catalog;
+use catalog::{Catalog, Manifest};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -25,7 +25,7 @@ meros-collections <清单.toml> <命令> <参数>
   difference <direct|files> <A> <B>     差集 A 减 B
   path <集合> <集合或文件>              沿收录记录找一条最短路径
   impact <集合> <记录名>...             模拟逐条撤回，显示每步失去的文件
-  impact-check <集合> <记录名>...       同上，每步对照完整重算
+  impact-check <集合> <记录名>...       同上，每步按清单独立重算并核对
   withdraw <记录名> <新清单>            撤回一次收录，写入新文件
 
 meros-collections catalog.toml intersection direct docs release
@@ -44,7 +44,9 @@ fn run() -> Result<()> {
         }
         [path, command, name, rest @ ..] => {
             let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
-            let mut catalog = Catalog::parse(&text).map_err(|error| format!("{path}: {error}"))?;
+            let manifest = Manifest::parse(&text).map_err(|error| format!("{path}: {error}"))?;
+            let mut catalog =
+                Catalog::build(&manifest).map_err(|error| format!("{path}: {error}"))?;
             let rows = match (command.as_str(), rest) {
                 ("check", []) => vec![catalog.check(Path::new(name))?],
                 ("path", [target]) => catalog.path(name, target)?,
@@ -52,18 +54,14 @@ fn run() -> Result<()> {
                     catalog.combine(command, name, a, b)?
                 }
                 ("impact" | "impact-check", [_, ..]) => {
-                    catalog.impact(name, rest, command == "impact-check")?
+                    catalog.impact(name, rest, (command == "impact-check").then_some(manifest))?
                 }
                 ("withdraw", [destination]) => {
                     let retained = catalog.withdraw(name)?.retained;
-                    let mut doc = text.parse::<toml_edit::DocumentMut>()?;
-                    doc.get_mut("records")
-                        .and_then(toml_edit::Item::as_table_like_mut)
-                        .and_then(|records| records.remove(name))
-                        .ok_or("missing record in manifest")?;
+                    let output = manifest.without_record(&text, name)?;
                     let mut file = File::create_new(destination)
                         .map_err(|error| format!("{destination}: {error}"))?;
-                    file.write_all(doc.to_string().as_bytes())?;
+                    file.write_all(output.as_bytes())?;
                     vec![format!("withdrawn {name} direct={retained}")]
                 }
                 (

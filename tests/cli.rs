@@ -3,11 +3,12 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn run(path: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_meros-collections"))
-        .arg(path)
-        .args(args)
-        .output()
-        .unwrap()
+    let mut command = Command::new(env!("CARGO_BIN_EXE_meros-collections"));
+    if path.is_absolute() {
+        // Resolve fixture-relative paths against the copies, including during withdrawals.
+        command.current_dir(path.parent().unwrap());
+    }
+    command.arg(path).args(args).output().unwrap()
 }
 
 fn query(path: &Path, args: &[&str]) -> String {
@@ -67,50 +68,144 @@ fn repository_catalog_separates_membership_reachability_and_management() {
     rejects(file, &["unknown", "release"]);
 }
 
-#[test]
-fn withdrawal_writes_only_a_new_catalog_and_reload_matches_the_report() {
-    let dir = std::env::temp_dir().join(format!("meros-collections-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    let source = dir.join("original.toml");
-    let one = dir.join("one.toml");
-    let two = dir.join("two.toml");
-    let original = include_str!("../catalog.toml");
-    fs::write(&source, original).unwrap();
-    let first = one.to_str().unwrap();
-    let second = two.to_str().unwrap();
-
-    rejects(&source, &["check", dir.to_str().unwrap()]);
-    rejects(&source, &["withdraw", "absent", first]);
-    assert!(!one.exists());
-    rejects(
-        &source,
-        &["withdraw", "quick-start", source.to_str().unwrap()],
-    );
-    assert_eq!(
-        query(&source, &["withdraw", "quick-start", first]),
-        "withdrawn quick-start direct=true\n"
-    );
-    rejects(&source, &["withdraw", "front-page", first]);
-    assert_eq!(fs::read_to_string(&source).unwrap(), original);
-    let records = query(&one, &["records", "release"]);
-    assert!(records.contains("front-page\tREADME.md\n"));
-    assert!(!records.contains("quick-start"));
-    assert_eq!(query(&one, &["parents", "README.md"]), "docs\nrelease\n");
-
-    assert_eq!(
-        query(&one, &["withdraw", "front-page", second]),
-        "withdrawn front-page direct=false\n"
-    );
-    assert_eq!(query(&two, &["parents", "README.md"]), "docs\n");
-    assert_eq!(
-        query(&two, &["path", "release", "README.md"]),
+fn check_reloaded_release(file: &Path, remaining: &[&str]) {
+    let docs = remaining.contains(&"manuals");
+    let front = remaining.contains(&"front-page");
+    let quick = remaining.contains(&"quick-start");
+    let direct = front || quick;
+    let path = if front {
+        "release\tfront-page\tREADME.md\n"
+    } else if quick {
+        "release\tquick-start\tREADME.md\n"
+    } else if docs {
         "release\tmanuals\tdocs\ndocs\toverview\tREADME.md\n"
+    } else {
+        ""
+    };
+    assert_eq!(query(file, &["path", "release", "README.md"]), path);
+    assert_eq!(
+        query(file, &["parents", "README.md"]),
+        if direct { "docs\nrelease\n" } else { "docs\n" }
     );
     assert_eq!(
-        query(&two, &["files", "release"]),
-        query(&source, &["files", "release"])
+        query(file, &["files", "release"]),
+        if docs {
+            "CHANGELOG.md\nCargo.toml\nLICENSE-APACHE\nLICENSE-MIT\nREADME.md\n"
+        } else if direct {
+            "Cargo.toml\nLICENSE-APACHE\nLICENSE-MIT\nREADME.md\n"
+        } else {
+            "Cargo.toml\nLICENSE-APACHE\nLICENSE-MIT\n"
+        }
     );
-    assert_eq!(query(&two, &["owners", "README.md"]), "docs\nmaintainers\n");
+    assert_eq!(query(file, &["owners", "README.md"]), "docs\nmaintainers\n");
+    assert_eq!(
+        query(file, &["managed", "maintainers"]),
+        "Cargo.toml\nREADME.md\nsrc/main.rs\n"
+    );
+}
+
+#[test]
+fn withdrawals_preserve_originals_and_match_reloaded_catalogs_in_every_order() {
+    let dir = std::path::absolute(std::env::temp_dir())
+        .unwrap()
+        .join(format!("meros-collections-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let root = dir.to_str().unwrap();
+    let source = dir.join("original.toml");
+    let rejected = dir.join("rejected.toml");
+    let original = include_bytes!("../catalog.toml");
+    fs::write(&source, original).unwrap();
+    rejects(&source, &["check", root]);
+    let mut protected = vec![(source.clone(), original.to_vec())];
+    for name in [
+        "README.md",
+        "CHANGELOG.md",
+        "Cargo.toml",
+        "LICENSE-APACHE",
+        "LICENSE-MIT",
+        "src/main.rs",
+    ] {
+        let copy = dir.join(name);
+        let bytes = fs::read(name).unwrap();
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::write(&copy, &bytes).unwrap();
+        protected.push((copy, bytes));
+    }
+    rejects(&source, &["withdraw", "absent", rejected.to_str().unwrap()]);
+    assert!(!rejected.exists());
+    for (path, _) in &protected {
+        rejects(
+            &source,
+            &["withdraw", "quick-start", path.to_str().unwrap()],
+        );
+    }
+
+    let records = query(&source, &["records", "release"]);
+    for (case, order) in [
+        ["quick-start", "front-page", "manuals"],
+        ["front-page", "quick-start", "manuals"],
+        ["quick-start", "manuals", "front-page"],
+        ["front-page", "manuals", "quick-start"],
+        ["manuals", "quick-start", "front-page"],
+        ["manuals", "front-page", "quick-start"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut current = source.clone();
+        let mut expected = String::new();
+        for (step, &key) in order.iter().enumerate() {
+            let next = dir.join(format!("{case}-{step}.toml"));
+            let destination = next.to_str().unwrap();
+            let remaining = &order[step + 1..];
+            let retained = key != "manuals" && remaining.iter().any(|&k| k != "manuals");
+            assert_eq!(
+                query(&current, &["withdraw", key, destination]),
+                format!("withdrawn {key} direct={retained}\n")
+            );
+            protected.push((next.clone(), fs::read(&next).unwrap()));
+            rejects(&current, &["withdraw", key, destination]);
+            rejects(&next, &["withdraw", key, rejected.to_str().unwrap()]);
+            assert!(!rejected.exists());
+            assert_eq!(
+                query(&next, &["check", root]),
+                format!(
+                    "ok collections=4 files=6 records={} assignments=5\n",
+                    9 - step
+                )
+            );
+            let wanted: String = records
+                .split_inclusive('\n')
+                .filter(|row| !order[..=step].contains(&row.split_once('\t').unwrap().0))
+                .collect();
+            assert_eq!(query(&next, &["records", "release"]), wanted);
+            check_reloaded_release(&next, remaining);
+
+            // Only manuals supplies CHANGELOG. Any of the three supplies README.
+            if key == "manuals" {
+                expected.push_str("manuals\tlost\tCHANGELOG.md\n");
+            } else if !remaining.is_empty() {
+                expected.push_str(&format!("{key}\tunchanged\n"));
+            }
+            if remaining.is_empty() {
+                expected.push_str(&format!("{key}\tlost\tREADME.md\n"));
+            }
+            current = next;
+        }
+        for cmd in ["impact", "impact-check"] {
+            let [a, b, c] = order;
+            assert_eq!(query(&source, &[cmd, "release", a, b, c]), expected);
+            rejects(&source, &[cmd, "release", a, b, c, a]);
+        }
+        for (path, bytes) in &protected {
+            assert_eq!(
+                &fs::read(path).unwrap(),
+                bytes,
+                "changed {}",
+                path.display()
+            );
+        }
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 

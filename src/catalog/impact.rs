@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use meros::{ObjectId, Store};
 
-use super::{Catalog, Result, Withdrawal};
+mod reference;
+
+use super::{Catalog, Manifest, Result, Withdrawal};
+use reference::Reference;
 
 /// Keep the scope graph and count distinct reachable parents for each file.
 /// Counting parents for *scopes* would keep a disconnected cycle alive.
@@ -67,12 +70,18 @@ impl Coverage {
             self.remove_parent(change.member, &mut lost)?;
             return Ok(lost);
         }
-        nested.remove(&change.member);
+        if !nested.remove(&change.member) {
+            return Err("missing nested scope in coverage".into());
+        }
         let mut live = BTreeSet::new();
         let mut todo = vec![self.root];
         while let Some(scope) = todo.pop() {
             if live.insert(scope) {
-                todo.extend(&self.children[&scope]);
+                todo.extend(
+                    self.children
+                        .get(&scope)
+                        .ok_or("missing scope in coverage")?,
+                );
             }
         }
 
@@ -92,36 +101,35 @@ impl Coverage {
         }
         Ok(lost)
     }
-
-    fn matches(&self, store: &Store) -> Result<bool> {
-        let mut full = store.reachable(self.root)?;
-        full.insert(self.root);
-        Ok(full.len() == self.children.len() + self.files.len()
-            && self
-                .children
-                .keys()
-                .chain(self.files.keys())
-                .all(|id| full.contains(id)))
-    }
 }
 
 impl Catalog {
     /// Consume a private, in-memory copy. Never emit partial results if a
     /// later record is unknown or the reference check detects a mismatch.
-    pub fn impact(mut self, name: &str, records: &[String], check: bool) -> Result<Vec<String>> {
+    pub fn impact(
+        mut self,
+        name: &str,
+        records: &[String],
+        check: Option<Manifest>,
+    ) -> Result<Vec<String>> {
         let root = self.collection(name)?;
         let mut coverage = Coverage::new(&self.store, root)?;
+        let mut reference = check
+            .map(|manifest| Reference::new(manifest, name, &self, &coverage))
+            .transpose()?;
         let mut rows = Vec::new();
         for key in records {
             let change = self.withdraw(key)?;
-            let lost = coverage.removed(&self.store, change)?;
-            if check && !coverage.matches(&self.store)? {
-                return Err(format!("coverage mismatch after withdrawing {key:?}").into());
+            let lost = self.labels(coverage.removed(&self.store, change)?, true)?;
+            if let Some(reference) = &mut reference {
+                reference
+                    .step(key, name, &self, &coverage, &lost)
+                    .map_err(|error| format!("after withdrawing {key:?}: {error}"))?;
             }
             if lost.is_empty() {
                 rows.push(format!("{key}\tunchanged"));
             } else {
-                for file in self.labels(lost, true)? {
+                for file in lost {
                     rows.push(format!("{key}\tlost\t{file}"));
                 }
             }
@@ -133,6 +141,51 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SAMPLE: &str = include_str!("../../catalog.toml");
+
+    #[test]
+    fn reference_detects_wrong_record_even_when_membership_is_identical() -> Result<()> {
+        let mut catalog = Catalog::parse(SAMPLE)?;
+        let mut coverage = Coverage::new(&catalog.store, catalog.collection("release")?)?;
+        let mut reference =
+            Reference::new(Manifest::parse(SAMPLE)?, "release", &catalog, &coverage)?;
+        let change = catalog.withdraw("front-page")?;
+        assert!(coverage.removed(&catalog.store, change)?.is_empty());
+        let error = reference
+            .step("quick-start", "release", &catalog, &coverage, &[])
+            .unwrap_err();
+        assert!(error.to_string().contains("unexpected record"));
+        Ok(())
+    }
+
+    #[test]
+    fn reference_detects_stale_counts_missing_losses_and_changed_owners() -> Result<()> {
+        let mut catalog = Catalog::parse(SAMPLE)?;
+        let mut coverage = Coverage::new(&catalog.store, catalog.collection("release")?)?;
+        let mut reference =
+            Reference::new(Manifest::parse(SAMPLE)?, "release", &catalog, &coverage)?;
+        let readme = catalog.file("README.md")?;
+        assert_eq!(coverage.files.insert(readme, 1), Some(2));
+        assert!(Reference::new(Manifest::parse(SAMPLE)?, "release", &catalog, &coverage).is_err());
+        coverage.files.insert(readme, 2);
+        let mut changed = Manifest::parse(SAMPLE)?;
+        changed.owners.remove("README.md");
+        assert!(Reference::new(changed, "release", &catalog, &coverage).is_err());
+        let change = catalog.withdraw("terms")?;
+        assert_eq!(coverage.removed(&catalog.store, change)?.len(), 2);
+        let error = reference
+            .step(
+                "terms",
+                "release",
+                &catalog,
+                &coverage,
+                &["LICENSE-MIT".into()],
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("lost file list"));
+        Ok(())
+    }
 
     #[test]
     fn withdrawals_match_reloaded_catalogs_across_detached_cycles_and_parallel_paths() -> Result<()>
@@ -187,7 +240,10 @@ mod tests {
                 );
                 before = after;
             }
-            assert_eq!(original.impact("release", &order, true)?, expected);
+            assert_eq!(
+                original.impact("release", &order, Some(Manifest::parse(text)?))?,
+                expected
+            );
             order.rotate_left(1);
         }
         Ok(())

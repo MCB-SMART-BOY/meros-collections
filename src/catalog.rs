@@ -15,15 +15,35 @@ const FILES: Objects<String> = Objects::new("catalog.file");
 const RECORDS: Links = Links::new("catalog.inclusion", "collection", "member");
 const MANAGES: Links = Links::new("catalog.management", "collection", "file");
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Manifest {
+pub struct Manifest {
     collections: Vec<String>,
     files: Vec<String>,
     #[serde(default)]
-    records: BTreeMap<String, Vec<String>>,
+    records: BTreeMap<String, Inclusion>,
     #[serde(default)]
     owners: BTreeMap<String, Vec<String>>,
+}
+
+// Decode the whole sequence before checking its length. A fixed-size serde
+// tuple alone can leave extra TOML array elements unread.
+#[derive(Deserialize, Eq, PartialEq)]
+#[serde(try_from = "Vec<String>")]
+struct Inclusion {
+    scope: String,
+    member: String,
+}
+
+impl TryFrom<Vec<String>> for Inclusion {
+    type Error = &'static str;
+
+    fn try_from(values: Vec<String>) -> std::result::Result<Self, Self::Error> {
+        let [scope, member] = values
+            .try_into()
+            .map_err(|_| "expected [collection, member]")?;
+        Ok(Self { scope, member })
+    }
 }
 
 pub struct Catalog {
@@ -45,9 +65,38 @@ fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-impl Catalog {
+impl Manifest {
     pub fn parse(text: &str) -> Result<Self> {
-        let manifest: Manifest = toml_edit::de::from_str(text)?;
+        Ok(toml_edit::de::from_str(text)?)
+    }
+
+    /// Preserve TOML formatting, but verify the serialized result against the
+    /// intended data change before the caller creates any destination.
+    pub fn without_record(mut self, text: &str, key: &str) -> Result<String> {
+        self.records
+            .remove(key)
+            .ok_or("missing record in manifest")?;
+        let mut document = text.parse::<toml_edit::DocumentMut>()?;
+        document
+            .get_mut("records")
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .and_then(|records| records.remove(key))
+            .ok_or("missing record in document")?;
+        let output = document.to_string();
+        if Self::parse(&output)? != self {
+            return Err(format!("unexpected manifest change after withdrawing {key:?}").into());
+        }
+        Ok(output)
+    }
+}
+
+impl Catalog {
+    #[cfg(test)]
+    fn parse(text: &str) -> Result<Self> {
+        Self::build(&Manifest::parse(text)?)
+    }
+
+    pub fn build(manifest: &Manifest) -> Result<Self> {
         let mut store = Model::new()
             .objects(FILES)
             .links(RECORDS, RoleTarget::AnyScope, RoleTarget::Any)
@@ -55,15 +104,15 @@ impl Catalog {
             .store()?;
 
         let mut items = ObjectMap::new();
-        for name in manifest.collections {
-            validate_name(&name)?;
+        for name in &manifest.collections {
+            validate_name(name)?;
             let id = store.create_scope([], Declared)?;
             items
                 .bind(name.clone(), id.object_id())
                 .map_err(|_| format!("duplicate item {name:?}"))?;
         }
-        for path in manifest.files {
-            validate_name(&path)?;
+        for path in &manifest.files {
+            validate_name(path)?;
             if path.contains(['\\', ':']) || path.split('/').any(|s| matches!(s, "" | "." | "..")) {
                 return Err(format!("invalid relative file path {path:?}").into());
             }
@@ -78,25 +127,22 @@ impl Catalog {
             items,
             records: ObjectMap::new(),
         };
-        for (key, pair) in manifest.records {
-            validate_name(&key)?;
-            let [collection, member] = pair.as_slice() else {
-                return Err(format!("record {key:?} expects [collection, member]").into());
-            };
-            let scope = catalog.collection(collection)?;
-            let target = catalog.item(member)?;
+        for (key, record) in &manifest.records {
+            validate_name(key)?;
+            let scope = catalog.collection(&record.scope)?;
+            let target = catalog.item(&record.member)?;
             let id = RECORDS.insert(&mut catalog.store, scope, target, Declared)?;
-            catalog.records.bind(key, id.object_id())?;
+            catalog.records.bind(key.clone(), id.object_id())?;
             catalog.store.add_member(scope, target)?;
         }
-        for (path, names) in manifest.owners {
-            let file = catalog.file(&path)?;
+        for (path, names) in &manifest.owners {
+            let file = catalog.file(path)?;
             if names.is_empty() {
                 return Err(format!("missing owner for {path:?}").into());
             }
             let mut owners = BTreeSet::new();
             for name in names {
-                let scope = catalog.collection(&name)?;
+                let scope = catalog.collection(name)?;
                 if !owners.insert(scope) {
                     return Err(format!("duplicate owner {name:?} for {path:?}").into());
                 }
@@ -393,6 +439,32 @@ mod tests {
         assert!(after.path("a", "x")?.is_empty());
         assert_eq!(before.query("owners", "x")?, after.query("owners", "x")?);
         assert_eq!(after.query("parents", "x")?, ["b", "c"]);
+        Ok(())
+    }
+
+    #[test]
+    fn document_edits_preserve_other_entries_in_supported_table_forms() -> Result<()> {
+        for records in [
+            "[records]\n'literal.key' = ['a','x']\nalso = ['a','x']",
+            "records.'literal.key' = ['a','x']\nrecords.also = ['a','x']",
+            "records = { 'literal.key' = ['a','x'], also = ['a','x'] }",
+        ] {
+            let text =
+                format!("# keep\ncollections=['a']\nfiles=['x']\n{records}\n[owners]\nx=['a']\n");
+            let edited = Manifest::parse(&text)?.without_record(&text, "literal.key")?;
+            assert!(edited.starts_with("# keep"));
+            assert_eq!(Catalog::parse(&edited)?.query("records", "a")?, ["also\tx"]);
+            let empty = Manifest::parse(&edited)?.without_record(&edited, "also")?;
+            let catalog = Catalog::parse(&empty)?;
+            assert!(catalog.query("direct", "a")?.is_empty());
+            assert_eq!(catalog.query("owners", "x")?, ["a"]);
+            let changed = text.replace("x=['a']", "x=[]");
+            assert!(
+                Manifest::parse(&text)?
+                    .without_record(&changed, "literal.key")
+                    .is_err()
+            );
+        }
         Ok(())
     }
 
