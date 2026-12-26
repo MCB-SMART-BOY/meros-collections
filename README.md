@@ -151,7 +151,7 @@ intro = ["release", "README.md"]
 
 ## 实现与验证
 
-[目录实现](src/catalog.rs) 使用 [Meros](https://github.com/MCB-SMART-BOY/meros) 0.4.4。每次运行用一份 `Model` 声明文件类型、收录和维护关系，创建内存 Store 后按清单重建。文件是数据对象，集合是 Scope。`ObjectMap` 将清单中的名称映射到本次运行的对象编号。跨运行使用文件路径、集合名和记录名定位业务对象。
+[目录实现](src/catalog.rs) 使用 [Meros](https://github.com/MCB-SMART-BOY/meros) 0.4.5。每次运行用一份 `Model` 声明文件类型、收录和维护关系，创建内存 Store 后按清单重建。文件是数据对象，集合是 Scope。`ObjectMap` 将清单中的名称映射到本次运行的对象编号。跨运行使用文件路径、集合名和记录名定位业务对象。
 
 集合运算直接复用 Meros 的 `ScopeView`，不会创建临时集合对象。路径搜索按收录关系广度优先遍历，每个集合最多展开一次。
 
