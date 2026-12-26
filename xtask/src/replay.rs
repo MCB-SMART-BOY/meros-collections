@@ -56,11 +56,17 @@ fn impact(key: &str, files: &Paths<'_>) -> Vec<String> {
     }
 }
 
-fn catalog(file: &Path, before: &Paths<'_>, after: &Paths<'_>, union: &Paths<'_>) -> Result<()> {
+fn catalog(
+    file: &Path,
+    before: &Paths<'_>,
+    after: &Paths<'_>,
+    union: &Paths<'_>,
+    sample: Option<&str>,
+) -> Result<()> {
     // Colons reserve an unambiguous namespace for the synthetic collections.
     let quote = |path: &str| format!("\"{}\"", path.replace('"', "\\\""));
     let mut catalog = String::from(
-        "collections = ['all:', 'before:', 'after:', 'before:files', 'after:files']\nfiles = [\n",
+        "collections = ['all:', 'before:', 'after:', 'before:files', 'after:files', 'release:', 'editors:']\nfiles = [\n",
     );
     for path in union {
         writeln!(catalog, "{},", quote(path))?;
@@ -69,11 +75,99 @@ fn catalog(file: &Path, before: &Paths<'_>, after: &Paths<'_>, union: &Paths<'_>
     for (side, paths) in [("before", before), ("after", after)] {
         writeln!(catalog, "{side} = ['all:', '{side}:']")?;
         writeln!(catalog, "{side}-files = ['{side}:', '{side}:files']")?;
+        writeln!(catalog, "{side}-back = ['{side}:files', '{side}:']")?;
         for (i, path) in paths.iter().enumerate() {
             writeln!(catalog, "{side}-{i} = ['{side}:files', {}]", quote(path))?;
         }
     }
+    if let Some(path) = sample {
+        writeln!(catalog, "versions = ['release:', 'all:']")?;
+        for reason in ["front-page", "quick-start"] {
+            writeln!(catalog, "{reason} = ['release:', {}]", quote(path))?;
+        }
+        writeln!(catalog, "[owners]")?;
+        writeln!(catalog, "{} = ['release:', 'editors:']", quote(path))?;
+    }
     fs::write(file, catalog)?;
+    Ok(())
+}
+
+// A real path is included twice and reachable via at least one revision.
+// Expected deltas come directly from Git path sets.
+fn check_sample<'a>(cli: &Cli, file: &Path, path: &'a str, union: &Paths<'a>) -> Result<()> {
+    let source = fs::read(file)?;
+    let empty = Paths::new();
+    let single = Paths::from([path]);
+    let others = union - &single;
+    for steps in [
+        [
+            ("quick-start", &empty),
+            ("front-page", &empty),
+            ("versions", union),
+        ],
+        [
+            ("versions", &others),
+            ("front-page", &empty),
+            ("quick-start", &single),
+        ],
+    ] {
+        let expected: Vec<_> = steps
+            .iter()
+            .flat_map(|(key, lost)| impact(key, lost))
+            .collect();
+        let [first, second, third] = steps.map(|(key, _)| key);
+        for command in ["impact", "impact-check"] {
+            cli.check(
+                file,
+                &[command, "release:", first, second, third],
+                &expected,
+            )?;
+        }
+    }
+
+    let mut current = file.to_owned();
+    for (record, retained) in [
+        ("quick-start", true),
+        ("front-page", false),
+        ("versions", false),
+    ] {
+        let next = file.with_file_name(format!("{record}.toml"));
+        cli.check(
+            &current,
+            &[
+                "withdraw",
+                record,
+                next.to_str().ok_or("non-UTF-8 temporary path")?,
+            ],
+            [format!("withdrawn {record} direct={retained}")],
+        )?;
+        let detached = record == "versions";
+        let mut direct = Vec::new();
+        let mut records = Vec::new();
+        if !detached {
+            direct.push("collection all:".to_owned());
+        }
+        if retained {
+            direct.push(format!("file {path}"));
+            records.push(format!("front-page\t{path}"));
+        }
+        if !detached {
+            records.push("versions\tall:".to_owned());
+        }
+        cli.check(&next, &["records", "release:"], records)?;
+        cli.check(&next, &["direct", "release:"], direct)?;
+        cli.check(
+            &next,
+            &["files", "release:"],
+            if detached { &empty } else { union },
+        )?;
+        cli.check(&next, &["owners", path], ["editors:", "release:"])?;
+        cli.check(&next, &["managed", "editors:"], [path])?;
+        current = next;
+    }
+    if source != fs::read(file)? {
+        return Err("withdrawal changed the input catalog".into());
+    }
     Ok(())
 }
 
@@ -90,7 +184,9 @@ fn verify(cli: &Cli, file: &Path, old: &Tree, new: &Tree) -> Result<()> {
         .filter(|&path| old[path] != new[path])
         .collect();
 
-    catalog(file, &before, &after, &union)?;
+    let sample = changed.first().or_else(|| shared.first());
+    let probe = sample.or_else(|| union.first()).copied();
+    catalog(file, &before, &after, &union, probe)?;
     cli.check(
         file,
         &["intersection", "direct", "before:", "after:"],
@@ -109,7 +205,6 @@ fn verify(cli: &Cli, file: &Path, old: &Tree, new: &Tree) -> Result<()> {
     )?;
     cli.check(file, &["difference", "files", "after:", "before:"], &added)?;
 
-    let sample = changed.first().or_else(|| shared.first());
     for (side, paths) in [("before", &before), ("after", &after)] {
         if let Some(path) = sample.or_else(|| paths.first()) {
             let i = paths.range(..*path).count();
@@ -133,6 +228,10 @@ fn verify(cli: &Cli, file: &Path, old: &Tree, new: &Tree) -> Result<()> {
         for command in ["impact", "impact-check"] {
             cli.check(file, &[command, "all:", first, last], &expected)?;
         }
+    }
+    if let Some(path) = probe {
+        check_sample(cli, file, path, &union)?;
+        eprintln!("verified parallel inclusions, reloaded withdrawals and owners for {path:?}");
     }
     println!(
         "before={} after={} shared={} unchanged={} changed={} added={} removed={} union={}",
@@ -180,5 +279,10 @@ fn replay_handles_quoted_paths_replacements_and_empty_trees() -> Result<()> {
     new.insert("docs/\"说明\".md".into(), "three".into());
     new.insert("added".into(), "four".into());
     compare(&Cli::Cargo, &old, &new)?;
+    compare(
+        &Cli::Cargo,
+        &Tree::new(),
+        &Tree::from([("only".into(), "blob".into())]),
+    )?;
     compare(&Cli::Cargo, &Tree::new(), &Tree::new())
 }

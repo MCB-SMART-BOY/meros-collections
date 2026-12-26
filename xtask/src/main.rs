@@ -13,7 +13,7 @@ cargo xtask <任务>
   ci             quick + cargo package --locked
   release-check  在干净工作树运行 quick 和 cargo publish --dry-run --locked
   replay --repo <路径> --before <版本> --after <版本> [--bin <文件>]
-                 对照 Git 树复验集合、收录路径与双向撤回
+                 对照 Git 树复验集合、环、重复收录、撤回与维护责任
   bench          复跑四仓库计时，需设置 MEROS_PROJECTS
   help           显示本页";
 
@@ -120,7 +120,7 @@ fn smoke() -> Result<()> {
         "release",
         "quick-start",
         "front-page",
-        "terms",
+        "manuals",
     ];
     cli.check(
         file,
@@ -128,8 +128,8 @@ fn smoke() -> Result<()> {
         [
             "quick-start\tunchanged",
             "front-page\tunchanged",
-            "terms\tlost\tLICENSE-APACHE",
-            "terms\tlost\tLICENSE-MIT",
+            "manuals\tlost\tCHANGELOG.md",
+            "manuals\tlost\tREADME.md",
         ],
     )?;
     println!("catalog.toml: check, intersection and impact-check passed");
