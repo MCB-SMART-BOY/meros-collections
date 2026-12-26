@@ -178,7 +178,7 @@ intro = ["release", "README.md"]
 
 ## 实现与验证
 
-[目录实现](src/catalog.rs) 使用 [Meros](https://github.com/MCB-SMART-BOY/meros)，具体依赖版本见 [Cargo.lock](Cargo.lock)。每次运行用一份 `Model` 声明文件类型、收录和维护关系，创建内存 Store 后按清单重建。文件是数据对象，集合是 Scope。`ObjectMap` 将清单中的名称映射到本次运行的对象编号。跨运行使用文件路径、集合名和记录名定位业务对象。
+[目录实现](src/catalog.rs) 使用 crates.io 的 [Meros 0.4.6](https://crates.io/crates/meros/0.4.6)。本版 [Cargo.lock](Cargo.lock) 同时锁定 `libmeros 0.1.3` 和 `meros-dag 0.1.2`。每次运行用一份 `Model` 声明文件类型、收录和维护关系，创建内存 Store 后按清单重建。文件是数据对象，集合是 Scope。`ObjectMap` 将清单中的名称映射到本次运行的对象编号。跨运行使用文件路径、集合名和记录名定位业务对象。
 
 集合运算直接复用 Meros 的 `ScopeView`，不会创建临时集合对象。路径搜索按收录关系广度优先遍历，每个集合最多展开一次。
 
@@ -205,29 +205,35 @@ cargo xtask release-check
 
 ### 在两个 Git 版本之间复验集合与撤回
 
-指定一个本地仓库和两个可解析到提交的版本。例如相邻目录中的 Meros 仓库已经包含下列标签时，可以运行
+指定一个本地仓库和两个可解析到提交的版本。以下示例从相邻的 Meros 仓库读取 `v0.4.5` 和 [0.4.6 发行包记录的源码提交](https://github.com/MCB-SMART-BOY/meros/commit/20e9817d89e85a62a034b450446519b811e494ad)。请先确认本地仓库含有这两个版本。
 
 ```sh
-cargo xtask replay --repo ../meros --before v0.4.2 --after v0.4.3
+cargo xtask replay --repo ../meros --before v0.4.5 --after 20e9817d89e85a62a034b450446519b811e494ad
 ```
 
 `replay` 用 `git ls-tree` 读取两版文件，在临时目录把每一版建成独立子集合，用当前 CLI 核对直接交集、可达文件的交集、并集和双向差集。每个非空版本抽查一条收录路径，优先选内容发生变化的共享路径。每版的集合与其文件集合互相引用。按两种顺序逐一撤回两个版本，将 `impact` 和 `impact-check` 分别与 Git 路径差集核对，确认断开的环不会保留文件。
 
 并集非空时，再为一个真实路径添加两条直接记录和两个维护者，经版本集合保留间接路径。先撤直接记录和先撤间接路径两种顺序都要通过预览核对。另按第一种顺序逐步写出三份新清单，每次回读核对记录、直接成员、全部可达文件和双向维护查询。验证清单仅用于模拟收录和责任，Git 提供路径及内容标识。整个过程不切换检出版本，任何一项不符都会返回失败。
 
+上述示例的首行应为
+
+```text
+before=443 after=491 shared=443 unchanged=362 changed=81 added=48 removed=0 union=491
+```
+
 首行列出两版文件数、共享路径数、内容不变和变化的数量、新增、删除及并集大小。后续按行列出增删路径和同路径内容变化的两版 blob ID。只统计 Git blob，包含符号链接，跳过子模块。只改文件模式不算内容变化，改名按删除和新增处理。路径必须是符合本清单规则的 UTF-8 字符串。比较多个仓库时逐仓调用这条命令即可。
 
-如需对比两份已构建的程序，给 `replay` 追加 `--bin <文件>`。相对路径从调用目录解析。命令清空产品子进程继承的环境变量，直接执行指定文件，找不到文件或执行失败时返回错误。省略 `--bin` 时仍通过 `cargo run --locked` 运行当前项目。
+如需对比两份已构建的程序，给 `replay` 追加 `--bin <文件>`。相对路径从调用目录解析。命令清空产品子进程继承的环境变量，直接执行指定文件，找不到文件或执行失败时返回错误。省略 `--bin` 时仍通过 `cargo run --locked` 运行当前项目。下例采用默认构建目录。若设置了 `CARGO_TARGET_DIR`，请将 `--bin` 指向该目录中的实际程序。
 
 ```sh
 cargo build --locked
-cargo xtask replay --repo ../meros --before v0.4.2 --after v0.4.3 \
+cargo xtask replay --repo ../meros --before v0.4.5 --after 20e9817d89e85a62a034b450446519b811e494ad \
   --bin target/debug/meros-collections
 ```
 
 对同一对提交分别运行基线和候选程序，先确认两次命令都成功，再逐字节比较标准输出。每次运行都会先按 Git 路径核对产品输出的每一行及换行符，随后打印上述统计和路径明细。提交号和诊断写到标准错误，临时目录和程序路径不会出现在标准输出中。
 
-升级依赖前，[Meros 的候选版本检查](https://github.com/MCB-SMART-BOY/meros/blob/bbc271bbaad9d87133750f2835d3a5167dcec700/docs/engineering/verification.md#candidates)用同一份 `meros-collections 0.1.1` 源码做了两次构建。基线使用锁定的 `meros 0.4.3` 和 `libmeros 0.1.0`，候选使用本地的 `meros 0.4.4` 和 `libmeros 0.1.1`。两次构建各通过 5 项单元测试和 5 项 CLI 测试，均跳过 1 项计时测试。
+历史对照中，[Meros 的候选版本检查](https://github.com/MCB-SMART-BOY/meros/blob/bbc271bbaad9d87133750f2835d3a5167dcec700/docs/engineering/verification.md#candidates)用同一份 `meros-collections 0.1.1` 源码做了两次构建。基线使用锁定的 `meros 0.4.3` 和 `libmeros 0.1.0`，候选使用本地的 `meros 0.4.4` 和 `libmeros 0.1.1`。两次构建各通过 5 项单元测试和 5 项 CLI 测试，均跳过 1 项计时测试。
 
 以 Meros `v0.4.2` 和 `v0.4.3` 为输入，文件数从 434 增至 437。共享路径中 411 个内容不变、23 个内容变化，另有 3 个新增路径，没有删除。两次构建都通过集合、收录路径和双向撤回核对，`replay` 的标准输出逐字节相同。
 
