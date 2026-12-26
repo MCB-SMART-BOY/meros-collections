@@ -8,18 +8,32 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const HELP: &str = "\
 cargo xtask <任务>
-  quick          检查两个包的格式、Clippy、测试，再跑 smoke
+  quick          检查工作区格式、Clippy、测试，再跑 smoke 和重放样例
   smoke          检查 catalog.toml、直接交集和撤回影响
-  ci             quick + cargo package --locked
-  release-check  在干净工作树运行 quick 和 cargo publish --dry-run --locked
+  ci             quick 并打包验证 meros-collections
+  release-check  在干净工作树运行 quick 并预演发布 meros-collections
   replay --repo <路径> --before <版本> --after <版本> [--bin <文件>]
                  对照 Git 树复验集合、环、重复收录、撤回与维护责任
   bench          复跑四仓库计时，需设置 MEROS_PROJECTS
   help           显示本页";
 
+const PRODUCT: &str = "meros-collections";
+
+fn workspace() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask lives inside the workspace")
+}
+
+fn cargo_command() -> Command {
+    let mut command = Command::new(env!("CARGO"));
+    command.current_dir(workspace());
+    command
+}
+
 fn cargo(args: &[&str]) -> Result<()> {
     eprintln!("+ cargo {}", args.join(" "));
-    let status = Command::new(env!("CARGO")).args(args).status()?;
+    let status = cargo_command().args(args).status()?;
     if !status.success() {
         return Err(format!("cargo {} failed ({status})", args[0]).into());
     }
@@ -70,11 +84,8 @@ impl Cli {
                 command
             }
             Self::Cargo => {
-                let mut command = Command::new(env!("CARGO"));
-                // Tests run from xtask/, but the product manifest is at the root.
-                command
-                    .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
-                    .args(["run", "--quiet", "--locked", "--"]);
+                let mut command = cargo_command();
+                command.args(["run", "--quiet", "--locked", "--package", PRODUCT, "--"]);
                 command
             }
         };
@@ -137,26 +148,26 @@ fn smoke() -> Result<()> {
 }
 
 fn quick() -> Result<()> {
-    for manifest in ["Cargo.toml", "xtask/Cargo.toml"] {
-        cargo(&["fmt", "--manifest-path", manifest, "--check"])?;
-        cargo(&[
-            "clippy",
-            "--manifest-path",
-            manifest,
-            "--locked",
-            "--all-targets",
-            "--",
-            "-D",
-            "warnings",
-        ])?;
-        cargo(&["test", "--manifest-path", manifest, "--locked"])?;
-    }
-    smoke()
+    cargo(&["fmt", "--all", "--check"])?;
+    cargo(&[
+        "clippy",
+        "--workspace",
+        "--locked",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ])?;
+    cargo(&["test", "--workspace", "--locked"])?;
+    smoke()?;
+    // Exercise the real CLI after Cargo finishes testing this workspace.
+    eprintln!("+ replay synthetic trees (quoted paths, one-sided and empty inputs)");
+    replay::check_fixtures(&Cli::Cargo)
 }
 
 fn ci() -> Result<()> {
     quick()?;
-    cargo(&["package", "--locked"])
+    cargo(&["package", "--locked", "--package", PRODUCT])
 }
 
 fn run(args: &[&str]) -> Result<()> {
@@ -167,11 +178,11 @@ fn run(args: &[&str]) -> Result<()> {
         ["ci"] => ci()?,
         ["release-check"] => {
             let status = ["status", "--porcelain", "--untracked-files=normal"];
-            if !stdout(Command::new("git").args(status))?.is_empty() {
+            if !stdout(Command::new("git").current_dir(workspace()).args(status))?.is_empty() {
                 return Err("release-check requires a clean working tree".into());
             }
             quick()?;
-            cargo(&["publish", "--dry-run", "--locked"])?;
+            cargo(&["publish", "--dry-run", "--locked", "--package", PRODUCT])?;
         }
         [
             "replay",
@@ -190,8 +201,10 @@ fn run(args: &[&str]) -> Result<()> {
                 "test",
                 "--release",
                 "--locked",
+                "--package",
+                PRODUCT,
                 "--bin",
-                "meros-collections",
+                PRODUCT,
                 "measure_coverage",
                 "--",
                 "--ignored",

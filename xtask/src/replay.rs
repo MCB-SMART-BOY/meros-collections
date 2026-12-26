@@ -270,19 +270,31 @@ pub fn run(cli: &Cli, repo: &str, before: &str, after: &str) -> Result<()> {
     compare(cli, &tree(repo, before)?, &tree(repo, after)?)
 }
 
-#[test]
-fn replay_handles_quoted_paths_replacements_and_empty_trees() -> Result<()> {
+pub(super) fn check_fixtures(cli: &Cli) -> Result<()> {
     let mut old = Tree::new();
     old.insert("docs/\"说明\".md".into(), "one".into());
     old.insert("removed".into(), "two".into());
     let mut new = Tree::new();
     new.insert("docs/\"说明\".md".into(), "three".into());
     new.insert("added".into(), "four".into());
-    compare(&Cli::Cargo, &old, &new)?;
+    compare(cli, &old, &new)?;
     compare(
-        &Cli::Cargo,
+        cli,
         &Tree::new(),
         &Tree::from([("only".into(), "blob".into())]),
     )?;
-    compare(&Cli::Cargo, &Tree::new(), &Tree::new())
+    compare(cli, &Tree::new(), &Tree::new())
+}
+
+#[test]
+fn expected_losses_preserve_literal_paths_and_report_an_empty_delta() {
+    assert_eq!(impact("versions", &Paths::new()), ["versions\tunchanged"]);
+    assert_eq!(
+        impact("versions", &Paths::from(["z", "docs/\"说明\".md", "a b"])),
+        [
+            "versions\tlost\ta b",
+            "versions\tlost\tdocs/\"说明\".md",
+            "versions\tlost\tz",
+        ]
+    );
 }

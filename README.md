@@ -4,14 +4,15 @@
 
 下例按团队的交付计划组织文件。实际发布的 crate 内容由 [Cargo.toml](Cargo.toml) 中的 `include` 决定。
 
-从 0.1.0、0.1.1 或 0.1.2 升级到 0.1.3 后，可以直接沿用原 TOML 清单。命令、成功输出和排序规则保持不变。新版会更严格地核对撤回结果，并在写完新清单后才创建目标文件。
+从 0.1.0、0.1.1 或 0.1.2 升级到 0.1.3 后，可以直接沿用原 TOML 清单。原有清单命令的成功输出格式和排序规则保持不变。新版会更严格地核对撤回结果，并在写完新清单后才创建目标文件。
 
 ## 先试本仓库的清单
 
-安装稳定版 Rust、Cargo 和 Git。在空目录运行以下命令。
+安装 Git 和 rustup，更新到最新稳定通道。在空目录运行以下命令。
 
 ```sh
-cargo install meros-collections --version '=0.1.3' --locked
+rustup update stable
+cargo +stable install meros-collections --version '=0.1.3' --locked
 git clone --depth 1 --branch v0.1.3 https://github.com/MCB-SMART-BOY/meros-collections.git
 cd meros-collections
 meros-collections catalog.toml check .
@@ -187,25 +188,27 @@ intro = ["release", "README.md"]
 
 ### 开发检查
 
-在含有 `xtask/` 的源码仓库根目录运行。开发工具有独立的工作区和锁文件，只用 Rust 标准库。原有的 `cargo run --locked -- catalog.toml check .` 仍直接运行产品。
+在源码仓库根目录运行以下命令。[rust-toolchain.toml](rust-toolchain.toml) 跟随 Rust 的 `stable` 通道，包含 rustfmt 和 Clippy。用 `rustup update stable` 更新本机稳定通道。CI 安装当前稳定工具链，执行相同的检查。
+
+根 [Cargo.toml](Cargo.toml) 定义一个工作区。默认成员是产品 `meros-collections`，开发工具 [xtask](xtask/Cargo.toml) 只用 Rust 标准库，不发布。两者共享 Rust 2024 edition、许可、仓库地址、lint 设置和根锁文件。`cargo run --locked -- catalog.toml check .` 仍直接运行产品。`cargo test --workspace --locked` 同时运行两个包的测试。
 
 ```sh
-cargo +stable xtask help
-cargo +stable xtask quick
-cargo +stable xtask ci
-cargo +stable xtask release-check
+cargo xtask help
+cargo xtask quick
+cargo xtask ci
+cargo xtask release-check
 ```
 
-- `quick` 检查主包和开发工具的格式、Clippy（所有目标，警告视为错误）及测试，再运行 `smoke`。有未提交改动时也可运行。单独执行 `cargo +stable xtask smoke` 可核对示例清单的文件、直接交集与撤回影响。
-- CI 使用同一个 `ci` 入口，在 `quick` 之后执行 `cargo package --locked`，保留 Cargo 对待打包文件的检查。
-- `release-check` 要求 Git 工作树干净，运行 `quick` 和 `cargo publish --dry-run --locked`。它会访问注册表、打包并验证构建，不会上传或发布。
+- `quick` 检查主包和开发工具的格式、Clippy（所有目标，警告视为错误）及测试，测试结束后再用实际程序执行 `smoke` 和三组重放样例，覆盖带引号的路径、单边为空和两边都为空的输入。有未提交改动时也可运行。单独执行 `cargo xtask smoke` 可核对示例清单的文件、直接交集与撤回影响。
+- CI 使用同一个 `ci` 入口，在 `quick` 之后执行 `cargo package --locked --package meros-collections`，保留 Cargo 对待打包文件的检查。
+- `release-check` 要求 Git 工作树干净，运行 `quick` 和 `cargo publish --dry-run --locked --package meros-collections`。它会访问注册表、打包并验证构建，不会上传或发布。
 
 ### 在两个 Git 版本之间复验集合与撤回
 
 指定一个本地仓库和两个可解析到提交的版本。例如相邻目录中的 Meros 仓库已经包含下列标签时，可以运行
 
 ```sh
-cargo +stable xtask replay --repo ../meros --before v0.4.2 --after v0.4.3
+cargo xtask replay --repo ../meros --before v0.4.2 --after v0.4.3
 ```
 
 `replay` 用 `git ls-tree` 读取两版文件，在临时目录把每一版建成独立子集合，用当前 CLI 核对直接交集、可达文件的交集、并集和双向差集。每个非空版本抽查一条收录路径，优先选内容发生变化的共享路径。每版的集合与其文件集合互相引用。按两种顺序逐一撤回两个版本，将 `impact` 和 `impact-check` 分别与 Git 路径差集核对，确认断开的环不会保留文件。
@@ -217,8 +220,8 @@ cargo +stable xtask replay --repo ../meros --before v0.4.2 --after v0.4.3
 如需对比两份已构建的程序，给 `replay` 追加 `--bin <文件>`。相对路径从调用目录解析。命令清空产品子进程继承的环境变量，直接执行指定文件，找不到文件或执行失败时返回错误。省略 `--bin` 时仍通过 `cargo run --locked` 运行当前项目。
 
 ```sh
-cargo +stable build --locked
-cargo +stable xtask replay --repo ../meros --before v0.4.2 --after v0.4.3 \
+cargo build --locked
+cargo xtask replay --repo ../meros --before v0.4.2 --after v0.4.3 \
   --bin target/debug/meros-collections
 ```
 
@@ -257,14 +260,14 @@ diff -u "$out/expected" "$out/listed"
 | 逐条撤回 Meros 按 Git 路径排序的前 256 个文件 | 255 | 0.318 ms | 27.927 ms |
 | 一次移除 mcbtodo 子集合 | 944 | 77.7 µs | 62.5 µs |
 
-在 Linux ARM64、Rust 1.100.1、release 构建中交替运行两种实现，分别预热一次后取 15 次的中位数。表中时间包括事务撤回及每步计算失去的文件编号，排除清单解析、初始覆盖构建和终端输出。初始构建增量状态约需 84–87 µs，首次完整展开文件约需 115–117 µs。完整计算每步使用 `Store::reachable` 提取文件并与前一步做差集，在计时结束后，两个独立的 Store 分别将编号转回文件路径，再逐步比对每次失去的文件。表中为早期计时记录。0.1.3 的 `impact-check` 还会按原清单独立重建，计时测试不包含该额外检查。
+[早期计时](https://github.com/MCB-SMART-BOY/meros-collections/tree/v0.1.2)在 Linux ARM64 上用 release 构建交替运行两种实现，分别预热一次后取 15 次的中位数。表中时间包括事务撤回及每步计算失去的文件编号，排除清单解析、初始覆盖构建和终端输出。初始构建增量状态约需 84–87 µs，首次完整展开文件约需 115–117 µs。完整计算每步使用 `Store::reachable` 提取文件并与前一步做差集，在计时结束后，两个独立的 Store 分别将编号转回文件路径，再逐步比对每次失去的文件。0.1.3 的 `impact-check` 还会按原清单独立重建，计时测试不包含该额外检查。
 
 连续撤回少量文件适合复用覆盖状态。一次移除较大的子集合时，增量路径需要逐项扣除原有计数，本例中完整展开剩余成员更快。上述数字只反映本次数据和环境。
 
 要复跑[这组计时](src/catalog/impact/measure.rs)，请将 `MEROS_PROJECTS` 设为四个本地 Git 仓库的父目录。子目录名需与仓库名一致，每个仓库应含上文对应的标签。测试直接用 `git ls-tree` 读取文件清单，不会切换工作分支。每行的四个纳秒数依次表示增量初始化、增量更新、首次完整展开和逐步完整重算。
 
 ```sh
-MEROS_PROJECTS="$HOME/Projects" cargo +stable xtask bench
+MEROS_PROJECTS="$HOME/Projects" cargo xtask bench
 ```
 
 ## 许可证
