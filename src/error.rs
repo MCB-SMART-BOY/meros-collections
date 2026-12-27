@@ -58,7 +58,7 @@ pub enum Check {
     ParentCount,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 pub enum Error {
     #[error("命令或参数有误，请用 --help 查看用法")]
     Usage,

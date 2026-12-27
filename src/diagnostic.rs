@@ -1,10 +1,10 @@
 //! The protocol is an allowlist. Never serialize the error chain or arguments.
-use std::io;
+use std::{fmt, io};
 
 use crate::error::Error;
 use serde_json::{Value, json};
 
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 pub enum Failure {
     #[error("请使用 UTF-8 命令行参数")]
     Encoding,
@@ -30,6 +30,22 @@ pub enum Failure {
     Output(#[source] io::Error),
     #[error("新清单已保存，回执输出失败，请检查目标文件，勿重复撤回")]
     Receipt(#[source] io::Error),
+}
+
+// Debug output can be copied into logs. Keep it independent of local Display
+// text and the underlying source, including TOML snippets and I/O messages.
+impl fmt::Debug for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.diagnostic(None), f)
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut facts = json!({});
+        let (reason, _, _) = catalog_diagnostic(self, "catalog", &mut facts);
+        write!(f, "{reason} {facts}")
+    }
 }
 
 impl Failure {
@@ -61,12 +77,7 @@ impl Failure {
                 out["outcome"] = json!("saved");
                 ("receipt_failed", "output", "inspect_destination")
             }
-            Manifest(Error::Parse(source)) => {
-                if let Some(span) = source.span() {
-                    out["byte_offset"] = json!(span.start);
-                }
-                ("invalid_manifest", "parse", "edit_manifest")
-            }
+            Operation(Error::Parse(_)) => ("edited_manifest_invalid", "verify", "report_issue"),
             Manifest(error) => catalog_diagnostic(error, "manifest", &mut out),
             Operation(error) => catalog_diagnostic(error, "query", &mut out),
         };
@@ -88,7 +99,12 @@ fn catalog_diagnostic(
     use Error::*;
     match error {
         Usage => ("usage", "arguments", "fix_arguments"),
-        Parse(_) => ("edited_manifest_invalid", "verify", "report_issue"),
+        Parse(source) => {
+            if let Some(span) = source.span() {
+                out["byte_offset"] = json!(span.start);
+            }
+            ("invalid_manifest", "parse", "edit_manifest")
+        }
         Edit(_) => ("edit_failed", "withdraw", "inspect_manifest"),
         DuplicateItem {
             first, duplicate, ..
@@ -126,4 +142,28 @@ fn catalog_diagnostic(
             ("verification_failed", "verify", "report_issue")
         }
     }
+}
+
+#[test]
+fn debug_preserves_safe_facts_without_local_names_or_raw_sources() {
+    use std::error::Error as _;
+    let step = Error::Step {
+        scope: "private scope".into(),
+        step: 3,
+        source: Box::new(Error::MissingRecord("private key".into())),
+    };
+    let failure = Failure::Read(io::Error::other("private path"));
+    for message in [format!("{step:?}"), format!("{failure:?}")] {
+        assert!(!message.contains("private"));
+    }
+    assert_eq!(
+        failure
+            .source()
+            .unwrap()
+            .downcast_ref::<io::Error>()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::Other
+    );
+    assert_eq!(Failure::Operation(step).diagnostic(None)["step"], 3);
 }
