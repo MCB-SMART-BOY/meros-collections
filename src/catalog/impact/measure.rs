@@ -4,7 +4,9 @@
 use super::*;
 use std::{env, fmt::Write, path::PathBuf, process::Command, time::Instant};
 
-fn fixture() -> Result<String> {
+type BenchResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn fixture() -> BenchResult<String> {
     let projects = PathBuf::from(env::var_os("MEROS_PROJECTS").ok_or("set MEROS_PROJECTS")?);
     let mut files = Vec::new();
     let mut records = String::from("[records]\n");
@@ -58,7 +60,7 @@ fn expand(store: &Store, root: ObjectId) -> Result<BTreeSet<ObjectId>> {
 
 #[test]
 #[ignore = "timing requires MEROS_PROJECTS with the four tagged repositories"]
-fn measure_coverage() -> Result<()> {
+fn measure_coverage() -> BenchResult<()> {
     let text = fixture()?;
     for (keys, lost_files) in [
         (vec!["p1".to_owned()], 1),

@@ -22,11 +22,12 @@ fn query(path: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-fn rejects(path: &Path, args: &[&str]) {
-    let output = run(path, args);
+fn rejects(path: &Path, args: &[&str], reason: &str) {
+    let output = run(path, &[&["--diagnostic-format=json"][..], args].concat());
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
-    assert!(!output.stderr.is_empty());
+    let value: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(value["code"], format!("collections.{reason}"), "{args:?}");
 }
 
 #[test]
@@ -61,11 +62,11 @@ fn repository_catalog_separates_membership_reachability_and_management() {
         query(file, &["records", "release"]),
         "front-page\tREADME.md\nmanifest\tCargo.toml\nmanuals\tdocs\nquick-start\tREADME.md\nterms\tlicenses\n"
     );
-    rejects(file, &["direct", "README.md"]);
-    rejects(file, &["owners", "release"]);
-    rejects(file, &["parents", "missing"]);
-    rejects(file, &["withdraw", "front-page"]);
-    rejects(file, &["unknown", "release"]);
+    rejects(file, &["direct", "README.md"], "expected_collection");
+    rejects(file, &["owners", "release"], "expected_file");
+    rejects(file, &["parents", "missing"], "unknown_item");
+    rejects(file, &["withdraw", "front-page"], "usage");
+    rejects(file, &["unknown", "release"], "usage");
 }
 
 fn check_reloaded_release(file: &Path, remaining: &[&str]) {
@@ -113,7 +114,7 @@ fn withdrawals_preserve_originals_and_match_reloaded_catalogs_in_every_order() {
     let rejected = dir.join("rejected.toml");
     let original = include_bytes!("../catalog.toml");
     fs::write(&source, original).unwrap();
-    rejects(&source, &["check", root]);
+    rejects(&source, &["check", root], "path_missing");
     let mut protected = vec![(source.clone(), original.to_vec())];
     for name in [
         "README.md",
@@ -129,12 +130,17 @@ fn withdrawals_preserve_originals_and_match_reloaded_catalogs_in_every_order() {
         fs::write(&copy, &bytes).unwrap();
         protected.push((copy, bytes));
     }
-    rejects(&source, &["withdraw", "absent", rejected.to_str().unwrap()]);
+    rejects(
+        &source,
+        &["withdraw", "absent", rejected.to_str().unwrap()],
+        "missing_record",
+    );
     assert!(!rejected.exists());
     for (path, _) in &protected {
         rejects(
             &source,
             &["withdraw", "quick-start", path.to_str().unwrap()],
+            "destination_exists",
         );
     }
 
@@ -162,8 +168,16 @@ fn withdrawals_preserve_originals_and_match_reloaded_catalogs_in_every_order() {
                 format!("withdrawn {key} direct={retained}\n")
             );
             protected.push((next.clone(), fs::read(&next).unwrap()));
-            rejects(&current, &["withdraw", key, destination]);
-            rejects(&next, &["withdraw", key, rejected.to_str().unwrap()]);
+            rejects(
+                &current,
+                &["withdraw", key, destination],
+                "destination_exists",
+            );
+            rejects(
+                &next,
+                &["withdraw", key, rejected.to_str().unwrap()],
+                "missing_record",
+            );
             assert!(!rejected.exists());
             assert_eq!(
                 query(&next, &["check", root]),
@@ -193,7 +207,11 @@ fn withdrawals_preserve_originals_and_match_reloaded_catalogs_in_every_order() {
         for cmd in ["impact", "impact-check"] {
             let [a, b, c] = order;
             assert_eq!(query(&source, &[cmd, "release", a, b, c]), expected);
-            rejects(&source, &[cmd, "release", a, b, c, a]);
+            rejects(
+                &source,
+                &[cmd, "release", a, b, c, a],
+                "repeated_withdrawal",
+            );
         }
         for (path, bytes) in &protected {
             assert_eq!(
@@ -215,11 +233,19 @@ fn competing_withdrawals_publish_one_complete_catalog_without_overwriting_links(
     let original = include_bytes!("../catalog.toml");
     fs::write(&source, original).unwrap();
     fs::hard_link(&source, dir.join("alias")).unwrap();
-    rejects(&source, &["withdraw", "quick-start", "alias"]);
+    rejects(
+        &source,
+        &["withdraw", "quick-start", "alias"],
+        "destination_exists",
+    );
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink("missing", dir.join("dangling")).unwrap();
-        rejects(&source, &["withdraw", "quick-start", "dangling"]);
+        rejects(
+            &source,
+            &["withdraw", "quick-start", "dangling"],
+            "destination_exists",
+        );
         assert_eq!(
             fs::read_link(dir.join("dangling")).unwrap(),
             Path::new("missing")
@@ -291,9 +317,13 @@ fn set_queries_choose_direct_members_or_recursively_reachable_files() {
         query(file, &["difference", "files", "licenses", "release"]),
         ""
     );
-    rejects(file, &["union", "files", "release", "README.md"]);
-    rejects(file, &["union", "owners", "release", "docs"]);
-    rejects(file, &["intersection", "release", "docs"]);
+    rejects(
+        file,
+        &["union", "files", "release", "README.md"],
+        "expected_collection",
+    );
+    rejects(file, &["union", "owners", "release", "docs"], "usage");
+    rejects(file, &["intersection", "release", "docs"], "usage");
 }
 
 #[test]
@@ -313,8 +343,8 @@ fn one_shortest_path_uses_record_names_and_ignores_management() {
     );
     assert_eq!(query(file, &["path", "release", "src/main.rs"]), "");
     assert_eq!(query(file, &["path", "maintainers", "README.md"]), "");
-    rejects(file, &["path", "docs", "missing"]);
-    rejects(file, &["path", "README.md", "docs"]);
+    rejects(file, &["path", "docs", "missing"], "unknown_item");
+    rejects(file, &["path", "README.md", "docs"], "expected_collection");
 }
 
 #[test]
@@ -338,10 +368,18 @@ fn impact_only_reports_files_lost_at_each_step_and_never_saves() {
             ),
             "quick-start\tunchanged\nfront-page\tunchanged\nterms\tlost\tLICENSE-APACHE\nterms\tlost\tLICENSE-MIT\nmanuals\tlost\tCHANGELOG.md\nmanuals\tlost\tREADME.md\ndownloads\tunchanged\nmit\tunchanged\n"
         );
-        rejects(file, &[cmd, "release"]);
-        rejects(file, &[cmd, "release", "terms", "terms"]);
-        rejects(file, &[cmd, "release", "terms", "missing"]);
-        rejects(file, &[cmd, "README.md", "terms"]);
+        rejects(file, &[cmd, "release"], "usage");
+        rejects(
+            file,
+            &[cmd, "release", "terms", "terms"],
+            "repeated_withdrawal",
+        );
+        rejects(
+            file,
+            &[cmd, "release", "terms", "missing"],
+            "missing_record",
+        );
+        rejects(file, &[cmd, "README.md", "terms"], "expected_collection");
     }
     assert_eq!(fs::read(file).unwrap(), original);
 }

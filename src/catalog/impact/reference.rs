@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Coverage, ObjectId};
+use super::{Check, Coverage, Error, ObjectId};
 use crate::catalog::{Catalog, FILES, MANAGES, Manifest, RECORDS, Result};
 
 type Members<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
@@ -35,11 +35,11 @@ impl Reference {
         self.manifest
             .records
             .remove(key)
-            .ok_or("missing reference record")?;
+            .ok_or(Error::Invariant(Check::ReferenceRecord))?;
         let next =
             Graph::rebuild(&self.manifest, root)?.verify(&self.manifest, catalog, coverage)?;
         if !self.previous.difference(&next).eq(lost) {
-            return Err("lost file list mismatch".into());
+            return Err(Error::Invariant(Check::LostFiles));
         }
         self.previous = next;
         Ok(())
@@ -52,23 +52,29 @@ fn check_relations(manifest: &Manifest, catalog: &Catalog) -> Result<()> {
     for file in FILES.iter(db) {
         let (id, path) = file?;
         if catalog.name(id)? != path || !files.insert(path) {
-            return Err(format!("invalid file binding for {path:?}").into());
+            return Err(Error::Invariant(Check::FileBinding));
         }
     }
     if files != manifest.files.iter().collect() {
-        return Err("declared files mismatch".into());
+        return Err(Error::Invariant(Check::DeclaredFiles));
     }
 
     let records = RECORDS.strict_edges(db)?;
     if records.len() != manifest.records.len() || catalog.records.len() != records.len() {
-        return Err("record count mismatch".into());
+        return Err(Error::Invariant(Check::RecordCount));
     }
     for edge in records {
-        let key = catalog.records.key(edge.relation).ok_or("unnamed record")?;
-        let record = manifest.records.get(key).ok_or("unexpected record")?;
+        let key = catalog
+            .records
+            .key(edge.relation)
+            .ok_or(Error::Invariant(Check::RecordName))?;
+        let record = manifest
+            .records
+            .get(key)
+            .ok_or(Error::Invariant(Check::UnexpectedRecord))?;
         if catalog.name(edge.source)? != record.scope || catalog.name(edge.target)? != record.member
         {
-            return Err(format!("endpoints mismatch for {key:?}").into());
+            return Err(Error::Invariant(Check::Endpoints));
         }
     }
     let mut actual = Vec::new();
@@ -83,7 +89,7 @@ fn check_relations(manifest: &Manifest, catalog: &Catalog) -> Result<()> {
     actual.sort_unstable();
     expected.sort_unstable();
     if actual != expected {
-        return Err("owner assignments mismatch".into());
+        return Err(Error::Invariant(Check::Owners));
     }
     Ok(())
 }
@@ -105,7 +111,7 @@ impl<'a> Graph<'a> {
         for record in manifest.records.values() {
             direct
                 .get_mut(record.scope.as_str())
-                .ok_or("unknown reference scope")?
+                .ok_or(Error::Invariant(Check::ReferenceScope))?
                 .insert(&record.member);
         }
 
@@ -114,7 +120,10 @@ impl<'a> Graph<'a> {
         let mut reachable = BTreeSet::new();
         let mut todo = vec![root];
         while let Some(scope) = todo.pop() {
-            for &member in direct.get(scope).ok_or("unknown reference root")? {
+            for &member in direct
+                .get(scope)
+                .ok_or(Error::Invariant(Check::ReferenceRoot))?
+            {
                 if reachable.insert(member) && member != root && direct.contains_key(member) {
                     todo.push(member);
                 }
@@ -153,29 +162,29 @@ impl<'a> Graph<'a> {
         for (scope, members) in self.direct {
             let actual = catalog.store.members(catalog.collection(scope)?)?;
             if names(catalog, actual)? != members {
-                return Err(format!("direct members mismatch for {scope:?}").into());
+                return Err(Error::Invariant(Check::DirectMembers));
             }
         }
         if names(catalog, catalog.store.reachable(coverage.root)?)? != self.reachable {
-            return Err("recursive membership mismatch".into());
+            return Err(Error::Invariant(Check::Reachable));
         }
         if self.children.len() != coverage.children.len()
             || self.counts.len() != coverage.files.len()
         {
-            return Err("coverage size mismatch".into());
+            return Err(Error::Invariant(Check::CoverageSize));
         }
         for (scope, members) in self.children {
             let nested = coverage
                 .children
                 .get(&catalog.collection(scope)?)
-                .ok_or("missing reachable scope")?;
+                .ok_or(Error::Invariant(Check::ReachableScope))?;
             if names(catalog, nested.iter().copied())? != members {
-                return Err(format!("nested coverage mismatch for {scope:?}").into());
+                return Err(Error::Invariant(Check::NestedCoverage));
             }
         }
         for (&file, count) in &self.counts {
             if coverage.files.get(&catalog.file(file)?) != Some(count) {
-                return Err(format!("reachable parent count mismatch for {file:?}").into());
+                return Err(Error::Invariant(Check::ParentCount));
             }
         }
         Ok(self.counts.into_keys().map(str::to_owned).collect())

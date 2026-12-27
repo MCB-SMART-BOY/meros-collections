@@ -7,7 +7,7 @@ use meros::{ObjectId, Store};
 
 mod reference;
 
-use super::{Catalog, Manifest, Result, Withdrawal};
+use super::{Catalog, Check, Error, Manifest, Result, Withdrawal};
 use reference::Reference;
 
 /// Keep the scope graph and count distinct reachable parents for each file.
@@ -46,7 +46,10 @@ impl Coverage {
     }
 
     fn remove_parent(&mut self, file: ObjectId, lost: &mut Vec<ObjectId>) -> Result<()> {
-        let count = self.files.get_mut(&file).ok_or("missing reachable file")?;
+        let count = self
+            .files
+            .get_mut(&file)
+            .ok_or(Error::Invariant(Check::ReachableFile))?;
         *count -= 1;
         if *count == 0 {
             self.files.remove(&file);
@@ -71,7 +74,7 @@ impl Coverage {
             return Ok(lost);
         }
         if !nested.remove(&change.member) {
-            return Err("missing nested scope in coverage".into());
+            return Err(Error::Invariant(Check::NestedScope));
         }
         let mut live = BTreeSet::new();
         let mut todo = vec![self.root];
@@ -80,7 +83,7 @@ impl Coverage {
                 todo.extend(
                     self.children
                         .get(&scope)
-                        .ok_or("missing scope in coverage")?,
+                        .ok_or(Error::Invariant(Check::CoverageScope))?,
                 );
             }
         }
@@ -118,14 +121,31 @@ impl Catalog {
             .map(|manifest| Reference::new(manifest, name, &self, &coverage))
             .transpose()?;
         let mut rows = Vec::new();
-        for key in records {
-            let change = self.withdraw(key)?;
-            let lost = self.labels(coverage.removed(&self.store, change)?, true)?;
-            if let Some(reference) = &mut reference {
-                reference
-                    .step(key, name, &self, &coverage, &lost)
-                    .map_err(|error| format!("after withdrawing {key:?}: {error}"))?;
-            }
+        for (index, key) in records.iter().enumerate() {
+            let lost = (|| {
+                let change = self.withdraw(key)?;
+                let lost = self.labels(coverage.removed(&self.store, change)?, true)?;
+                if let Some(reference) = &mut reference {
+                    reference.step(key, name, &self, &coverage, &lost)?;
+                }
+                Ok(lost)
+            })()
+            .map_err(|mut source| {
+                // Inspect the completed prefix only for a missing binding.
+                if matches!(source, Error::MissingRecord(_))
+                    && let Some(first) = records[..index].iter().position(|prev| prev == key)
+                {
+                    source = Error::RepeatedWithdrawal {
+                        key: key.clone(),
+                        first_step: first + 1,
+                    };
+                }
+                Error::Step {
+                    scope: name.to_owned(),
+                    step: index + 1,
+                    source: Box::new(source),
+                }
+            })?;
             if lost.is_empty() {
                 rows.push(format!("{key}\tunchanged"));
             } else {
@@ -155,7 +175,7 @@ mod tests {
         let error = reference
             .step("quick-start", "release", &catalog, &coverage, &[])
             .unwrap_err();
-        assert!(error.to_string().contains("unexpected record"));
+        assert!(matches!(error, Error::Invariant(Check::UnexpectedRecord)));
         Ok(())
     }
 
@@ -167,11 +187,17 @@ mod tests {
             Reference::new(Manifest::parse(SAMPLE)?, "release", &catalog, &coverage)?;
         let readme = catalog.file("README.md")?;
         assert_eq!(coverage.files.insert(readme, 1), Some(2));
-        assert!(Reference::new(Manifest::parse(SAMPLE)?, "release", &catalog, &coverage).is_err());
+        assert!(matches!(
+            Reference::new(Manifest::parse(SAMPLE)?, "release", &catalog, &coverage),
+            Err(Error::Invariant(Check::ParentCount))
+        ));
         coverage.files.insert(readme, 2);
         let mut changed = Manifest::parse(SAMPLE)?;
         changed.owners.remove("README.md");
-        assert!(Reference::new(changed, "release", &catalog, &coverage).is_err());
+        assert!(matches!(
+            Reference::new(changed, "release", &catalog, &coverage),
+            Err(Error::Invariant(Check::Owners))
+        ));
         let change = catalog.withdraw("terms")?;
         assert_eq!(coverage.removed(&catalog.store, change)?.len(), 2);
         let error = reference
@@ -183,7 +209,74 @@ mod tests {
                 &["LICENSE-MIT".into()],
             )
             .unwrap_err();
-        assert!(error.to_string().contains("lost file list"));
+        assert!(matches!(error, Error::Invariant(Check::LostFiles)));
+        Ok(())
+    }
+
+    #[test]
+    fn all_three_record_sequences_match_a_first_use_table() -> Result<()> {
+        // Each record is the only path to its own file. The model uses only
+        // declaration bits and first-use slots, never the store or its IDs.
+        for mask in 0..8 {
+            let mut text = String::from("collections=['c']\nfiles=['fa','fb','fc']\n");
+            for (i, key) in ["a", "b", "c"].iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    text.push_str(&format!("records.{key}=['c','f{key}']\n"));
+                }
+            }
+            for length in 1..=4 {
+                for mut n in 0..3_usize.pow(length) {
+                    let mut order = vec![];
+                    let mut first = [None; 3];
+                    let mut failure = None;
+                    let mut rows = vec![];
+                    for step in 1..=length as usize {
+                        let i = n % 3;
+                        n /= 3;
+                        let key = ["a", "b", "c"][i];
+                        order.push(key.to_owned());
+                        if failure.is_none() {
+                            if mask & (1 << i) == 0 || first[i].is_some() {
+                                failure = Some((step, key, first[i]));
+                            } else {
+                                first[i] = Some(step);
+                                rows.push(format!("{key}\tlost\tf{key}"));
+                            }
+                        }
+                    }
+                    for checked in [false, true] {
+                        let manifest = Manifest::parse(&text)?;
+                        let actual = Catalog::build(&manifest)?.impact(
+                            "c",
+                            &order,
+                            checked.then_some(manifest),
+                        );
+                        match actual {
+                            Ok(got) => {
+                                assert_eq!(failure, None);
+                                assert_eq!(got, rows);
+                            }
+                            Err(Error::Step {
+                                scope,
+                                step,
+                                source,
+                            }) => {
+                                assert_eq!(scope, "c");
+                                let (key, earlier) = match source.as_ref() {
+                                    Error::MissingRecord(key) => (key, None),
+                                    Error::RepeatedWithdrawal { key, first_step } => {
+                                        (key, Some(*first_step))
+                                    }
+                                    other => panic!("unexpected cause {other:?}"),
+                                };
+                                assert_eq!(Some((step, key.as_str(), earlier)), failure);
+                            }
+                            Err(other) => return Err(other),
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

@@ -4,19 +4,21 @@
 
 下例按团队的交付计划组织文件。实际发布的 crate 内容由 [Cargo.toml](Cargo.toml) 中的 `include` 决定。
 
-从 0.1.0、0.1.1 或 0.1.2 升级到 0.1.3 后，可以直接沿用原 TOML 清单。原有清单命令的成功输出格式和排序规则保持不变。新版会更严格地核对撤回结果，并在写完新清单后才创建目标文件。
+当前源码为 0.2.0 开发版，尚未发布。沿用 0.1.x 的 TOML 清单、成功输出与排序规则。脚本可以选用[单行 JSON 诊断](#脚本如何处理失败)，请按字段决定下一步。
 
 ## 先试本仓库的清单
 
-安装 Git 和 rustup，更新到最新稳定通道。在空目录运行以下命令。
+使用最新稳定版 Rust。将三份相互匹配的 Git 源码并排检出为同一父目录下的 `libmeros/`（main，0.2.0）、`meros/`（master，0.5.0）和 `meros-collections/`（main，0.2.0）。下列命令从父目录运行。只检出本仓或使用旧版邻仓时，Cargo 会拒绝解析。请确认两个上游的工作版本已就绪。
 
 ```sh
-rustup update stable
-cargo +stable install meros-collections --version '=0.1.3' --locked
-git clone --depth 1 --branch v0.1.3 https://github.com/MCB-SMART-BOY/meros-collections.git
 cd meros-collections
+cargo +stable metadata --locked --format-version 1 > /dev/null
+cargo +stable build --locked
+export PATH="$PWD/target/debug:$PATH"
 meros-collections catalog.toml check .
 ```
+
+如果设置了 `CARGO_TARGET_DIR`，请将上述可执行文件目录改为该目录下的 `debug/`。也可以用 `cargo +stable run --locked -- catalog.toml check .` 执行命令。
 
 [示例清单](catalog.toml) 登记了这个仓库中的六个文件。`check .` 以当前目录为根，逐个确认它们存在且为普通文件。
 
@@ -176,9 +178,37 @@ intro = ["release", "README.md"]
 - 可选的 `[owners]` 按文件列出一个或多个负责集合，同一集合名不能重复。没有负责集合的文件直接省略这一行。责任仅供查询，不沿集合传递，也不更改文件权限。
 - 列表按输出行排序。路径按步输出，影响预览按撤回顺序输出，每步内按路径排序。没有匹配项时标准输出为空。清单无效、引用不存在、文件检查失败或命令参数错误时，程序在标准错误中说明原因并返回 1。`withdraw` 只创建新文件，拒绝覆盖已有路径。
 
+## 脚本如何处理失败
+
+默认错误提示面向本机操作者，可能含有本地名称。将 `--diagnostic-format=json` 放在清单路径前或清单路径与命令之间，失败时标准错误输出一行 JSON，退出码为 1。程序先检查命令、参数数量和集合运算模式，再读取清单。查询和预览只在全部成功后写标准输出。
+
+```sh
+meros-collections --diagnostic-format=json catalog.toml impact-check release quick-start quick-start
+```
+
+```json
+{"action":"remove_duplicate","code":"collections.repeated_withdrawal","command":"impact-check","first_step":1,"stage":"withdraw","step":2}
+```
+
+`code` 标识原因，`stage` 标识阶段，`action` 给出处理建议。诊断只列已识别的命令和必要位置，不传入路径、原始参数、对象编号、清单内容或底层错误文本。
+
+| 原因 | 处理 |
+| --- | --- |
+| `collections.usage` | 核对命令、参数数量及模式。即使清单缺失或含重名，也先处理参数错误 |
+| `collections.invalid_manifest` | 检查 TOML 语法及字段。若有 `byte_offset`，它是解析器报告的起始字节偏移量，从 0 开始 |
+| `collections.duplicate_item` | 查看 `first` 和 `duplicate`。每个位置含 `kind`（`collection` 或 `file`）及各自数组从 0 开始的 `index`，按先集合再文件的声明顺序定位 |
+| `collections.missing_record` | 核对记录名。预览中的 `step` 从 1 开始，标明首个失败步骤 |
+| `collections.repeated_withdrawal` | 保留 `first_step` 指向的首次撤回，移除 `step` 指向的重复参数 |
+| `collections.verification_failed` | 查看 `check`，保留原清单并报告核对差异 |
+| `collections.destination_exists` | 已有目标保持不变，请指定新文件名 |
+| `collections.save_failed` | `outcome=unknown`，先核查目标路径和内容，勿自动重复撤回 |
+| `collections.receipt_failed` | `outcome=saved`，新清单已保存，回执未能完整输出。读取目标文件，勿重复撤回 |
+
+暂存写入失败或目标已存在时，`outcome=not_saved`。如果清理暂存文件也报错，同一行会额外给出 `warning=collections.cleanup_failed`，保留主错误及保存结果。输出管道在传输中断开时，已送出的字节无法撤回。
+
 ## 实现与验证
 
-[目录实现](src/catalog.rs) 使用 crates.io 的 [Meros 0.4.6](https://crates.io/crates/meros/0.4.6)。本版 [Cargo.lock](Cargo.lock) 同时锁定 `libmeros 0.1.3` 和 `meros-dag 0.1.2`。每次运行用一份 `Model` 声明文件类型、收录和维护关系，创建内存 Store 后按清单重建。文件是数据对象，集合是 Scope。`ObjectMap` 将清单中的名称映射到本次运行的对象编号。跨运行使用文件路径、集合名和记录名定位业务对象。
+[目录实现](src/catalog.rs) 通过工作区中的相对路径和版本依赖同级的 `meros 0.5.0`。[Cargo.lock](Cargo.lock) 还包含其使用的 `libmeros 0.2.0` 和 `meros-dag 0.2.0`。每次运行用一份 `Model` 声明文件类型、收录和维护关系，创建内存 Store 后按清单重建。文件是数据对象，集合是 Scope。`ObjectMap` 将清单中的名称映射到本次运行的对象编号。跨运行使用文件路径、集合名和记录名定位业务对象。
 
 集合运算直接复用 Meros 的 `ScopeView`，不会创建临时集合对象。路径搜索按收录关系广度优先遍历，每个集合最多展开一次。
 
@@ -196,12 +226,12 @@ intro = ["release", "README.md"]
 cargo xtask help
 cargo xtask quick
 cargo xtask ci
-cargo xtask release-check
 ```
 
 - `quick` 检查主包和开发工具的格式、Clippy（所有目标，警告视为错误）及测试，测试结束后再用实际程序执行 `smoke` 和三组重放样例，覆盖带引号的路径、单边为空和两边都为空的输入。有未提交改动时也可运行。单独执行 `cargo xtask smoke` 可核对示例清单的文件、直接交集与撤回影响。
-- CI 使用同一个 `ci` 入口，在 `quick` 之后执行 `cargo package --locked --package meros-collections`，保留 Cargo 对待打包文件的检查。
-- `release-check` 要求 Git 工作树干净，运行 `quick` 和 `cargo publish --dry-run --locked --package meros-collections`。它会访问注册表、打包并验证构建，不会上传或发布。
+- 普通 CI 在同级目录检出这三个仓库并执行 `cargo +stable xtask ci`。它先执行完整的 `cargo metadata --locked --format-version 1`，再运行 `quick`。只查看直接依赖会漏掉缺失的传递依赖。锁文件不固定相邻 Git 仓库的提交，复验时需同时记录三份提交号。
+- 发布验收独立运行。版本标签 CI 执行 `cargo +stable xtask package`，对产品包做完整的 `cargo package --locked` 校验。打包时 Cargo 按版本解析注册表依赖。应先发布 `libmeros 0.2.0` 和 `meros-dag 0.2.0`，再发布 `meros 0.5.0`。本地源码可用时，尚未发布的上游仍会阻断打包。
+- `cargo +stable xtask release-check` 要求工作树干净，依次运行 `ci`、`package` 和 `cargo publish --dry-run --locked --package meros-collections`，不会上传。
 
 ### 在两个 Git 版本之间复验集合与撤回
 
@@ -256,7 +286,7 @@ diff -u "$out/expected" "$out/listed"
 
 [独立对照](src/catalog/impact/reference.rs) 从剩余清单按名称重建直接成员和可达范围，计算预期结果时不读取 Meros Store 或增量缓存。普通 `impact` 跳过这项额外工作。
 
-自动化测试对 12 条记录轮换撤回顺序。每个顺序都从原清单开始，每一步从删去对应记录的 TOML 重新构建 Store。12 组共 144 步，增量结果与重建后的文件差集逐步一致，文件维护责任也保留。CLI 测试还覆盖上面三条记录的全部六种排列，逐次写出、回读和比对原件。另一个测试交换集合和文件在清单中的顺序，让本地编号发生变化，按名称查询仍得到同一路径和负责人。
+三条独立记录的真值表遍历 8 种声明组合和 120 个长度为 1 至 4 的撤回序列，分别检查两种预览，共 1,920 例。用声明位和首次使用位置判断首错或成功输出。另对 12 条记录轮换撤回顺序。每个顺序都从原清单开始，每一步从删去对应记录的 TOML 重新构建 Store。12 组共 144 步，增量结果与重建后的文件差集逐步一致，文件维护责任也保留。CLI 测试还覆盖上面三条记录的全部六种排列，逐次写出、回读和比对原件。另一个测试交换集合和文件在清单中的顺序，让本地编号发生变化，按名称查询仍得到同一路径和负责人。
 
 另一组计时使用四个 Git 标签的 1,404 个文件。Meros v0.4.2、mcbtodo v0.7.2、meros-repo-index v0.2.1 和 meros-collections v0.1.0 各自组成一个子集合，`release` 收录四者。`docs` 收录四份 README，与 `release` 相互引用，也引用自身。`release` 另有两条收录 Meros README 的记录。共 8 个集合、1,417 条收录、两项独立维护责任。收录和责任都由试验设置。
 

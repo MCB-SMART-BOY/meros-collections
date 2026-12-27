@@ -5,11 +5,12 @@ use std::path::Path;
 
 use meros::query::Query;
 use meros::{
-    Links, Model, ObjectId, ObjectMap, Objects, Provenance::Declared, RoleTarget, ScopeView, Store,
+    BindError, Links, Model, ObjectId, ObjectMap, Objects, Provenance::Declared, RoleTarget,
+    ScopeView, Store,
 };
 use serde::Deserialize;
 
-use crate::Result;
+use crate::error::{Check, Error, Kind, Position, Result};
 
 const FILES: Objects<String> = Objects::new("catalog.file");
 const RECORDS: Links = Links::new("catalog.inclusion", "collection", "member");
@@ -60,7 +61,7 @@ pub struct Withdrawal {
 
 fn validate_name(name: &str) -> Result<()> {
     if name.is_empty() || name.trim() != name || name.contains(char::is_control) {
-        return Err(format!("invalid name {name:?}").into());
+        return Err(Error::InvalidName(name.to_owned()));
     }
     Ok(())
 }
@@ -70,21 +71,52 @@ impl Manifest {
         Ok(toml_edit::de::from_str(text)?)
     }
 
+    fn items(&self) -> impl Iterator<Item = (Position, &String)> {
+        [
+            (Kind::Collection, &self.collections),
+            (Kind::File, &self.files),
+        ]
+        .into_iter()
+        .flat_map(|(kind, names)| {
+            names
+                .iter()
+                .enumerate()
+                .map(move |(index, name)| (Position { kind, index }, name))
+        })
+    }
+
+    // Search only on failure. Successful builds need no second name index.
+    fn binding_error(&self, name: &str, duplicate: Position, source: BindError) -> Error {
+        if let BindError::KeyInUse(_) = source
+            && let Some((first, _)) = self
+                .items()
+                .take_while(|(pos, _)| *pos != duplicate)
+                .find(|(_, previous)| *previous == name)
+        {
+            return Error::DuplicateItem {
+                first,
+                duplicate,
+                source,
+            };
+        }
+        Error::Binding(source)
+    }
+
     /// Preserve TOML formatting, but verify the serialized result against the
     /// intended data change before the caller creates any destination.
     pub fn without_record(mut self, text: &str, key: &str) -> Result<String> {
         self.records
             .remove(key)
-            .ok_or("missing record in manifest")?;
+            .ok_or(Error::Invariant(Check::ManifestRecord))?;
         let mut document = text.parse::<toml_edit::DocumentMut>()?;
         document
             .get_mut("records")
             .and_then(toml_edit::Item::as_table_like_mut)
             .and_then(|records| records.remove(key))
-            .ok_or("missing record in document")?;
+            .ok_or(Error::Invariant(Check::DocumentRecord))?;
         let output = document.to_string();
         if Self::parse(&output)? != self {
-            return Err(format!("unexpected manifest change after withdrawing {key:?}").into());
+            return Err(Error::Invariant(Check::EditedManifest));
         }
         Ok(output)
     }
@@ -104,22 +136,22 @@ impl Catalog {
             .store()?;
 
         let mut items = ObjectMap::new();
-        for name in &manifest.collections {
+        for (position, name) in manifest.items() {
             validate_name(name)?;
-            let id = store.create_scope([], Declared)?;
+            let id = match position.kind {
+                Kind::Collection => store.create_scope([], Declared)?.object_id(),
+                Kind::File => {
+                    if name.contains(['\\', ':'])
+                        || name.split('/').any(|s| matches!(s, "" | "." | ".."))
+                    {
+                        return Err(Error::InvalidPath(name.clone()));
+                    }
+                    store.insert(name.clone(), Declared)?
+                }
+            };
             items
-                .bind(name.clone(), id.object_id())
-                .map_err(|_| format!("duplicate item {name:?}"))?;
-        }
-        for path in &manifest.files {
-            validate_name(path)?;
-            if path.contains(['\\', ':']) || path.split('/').any(|s| matches!(s, "" | "." | "..")) {
-                return Err(format!("invalid relative file path {path:?}").into());
-            }
-            let id = store.insert(path.clone(), Declared)?;
-            items
-                .bind(path.clone(), id)
-                .map_err(|_| format!("duplicate item {path:?}"))?;
+                .bind(name.clone(), id)
+                .map_err(|source| manifest.binding_error(name, position, source))?;
         }
 
         let mut catalog = Self {
@@ -138,13 +170,16 @@ impl Catalog {
         for (path, names) in &manifest.owners {
             let file = catalog.file(path)?;
             if names.is_empty() {
-                return Err(format!("missing owner for {path:?}").into());
+                return Err(Error::MissingOwner(path.clone()));
             }
             let mut owners = BTreeSet::new();
             for name in names {
                 let scope = catalog.collection(name)?;
                 if !owners.insert(scope) {
-                    return Err(format!("duplicate owner {name:?} for {path:?}").into());
+                    return Err(Error::DuplicateOwner {
+                        file: path.clone(),
+                        owner: name.clone(),
+                    });
                 }
                 MANAGES.insert(&mut catalog.store, scope, file, Declared)?;
             }
@@ -155,13 +190,13 @@ impl Catalog {
     fn item(&self, name: &str) -> Result<ObjectId> {
         self.items
             .id(name)
-            .ok_or_else(|| format!("unknown item {name:?}").into())
+            .ok_or_else(|| Error::UnknownItem(name.to_owned()))
     }
 
     fn collection(&self, name: &str) -> Result<ObjectId> {
         let id = self.item(name)?;
         if !self.store.is_scope(id) {
-            return Err(format!("expected a collection, got {name:?}").into());
+            return Err(Error::ExpectedCollection(name.to_owned()));
         }
         Ok(id)
     }
@@ -169,21 +204,27 @@ impl Catalog {
     fn file(&self, name: &str) -> Result<ObjectId> {
         let id = self.item(name)?;
         if self.store.is_scope(id) {
-            return Err(format!("expected a file, got {name:?}").into());
+            return Err(Error::ExpectedFile(name.to_owned()));
         }
         Ok(id)
     }
 
     pub fn check(&self, root: &Path) -> Result<String> {
-        if !root.is_dir() {
-            return Err(format!("expected a directory: {}", root.display()).into());
+        let metadata = |path: &Path| {
+            path.metadata().map_err(|source| Error::Metadata {
+                path: path.to_owned(),
+                source,
+            })
+        };
+        if !metadata(root)?.is_dir() {
+            return Err(Error::NotDirectory(root.to_owned()));
         }
         let mut files = 0;
         for file in FILES.iter(&self.store) {
             let (_, name) = file?;
             let path = root.join(name);
-            if !path.is_file() {
-                return Err(format!("missing or not a regular file: {}", path.display()).into());
+            if !metadata(&path)?.is_file() {
+                return Err(Error::NotFile(path));
             }
             files += 1;
         }
@@ -199,7 +240,7 @@ impl Catalog {
         self.items
             .key(id)
             .map(String::as_str)
-            .ok_or_else(|| "unnamed item".into())
+            .ok_or(Error::Invariant(Check::ItemName))
     }
 
     /// Use a single read view. Neither input nor result creates new scopes.
@@ -213,7 +254,7 @@ impl Catalog {
                     .into_iter()
                     .filter(|&id| !self.store.is_scope(id)),
             )),
-            _ => Err(format!("expected direct or files, got {mode:?}").into()),
+            _ => Err(Error::Usage),
         }
     }
 
@@ -244,7 +285,7 @@ impl Catalog {
             "union" => left.union(&right),
             "intersection" => left.intersection(&right),
             "difference" => left.difference(&right),
-            _ => return Err(format!("unknown set operation {operation:?}").into()),
+            _ => return Err(Error::Usage),
         };
         self.labels(result.iter(), mode == "files")
     }
@@ -260,7 +301,10 @@ impl Catalog {
             let mut edges = Vec::new();
             for (id, next) in RECORDS.targets(&self.store, scope)? {
                 if next == goal || self.store.is_scope(next) {
-                    let key = self.records.key(id.object_id()).ok_or("unnamed record")?;
+                    let key = self
+                        .records
+                        .key(id.object_id())
+                        .ok_or(Error::Invariant(Check::RecordName))?;
                     edges.push((key, next));
                 }
             }
@@ -310,7 +354,10 @@ impl Catalog {
             }
             "records" => {
                 for (id, target) in RECORDS.targets(db, self.collection(name)?)? {
-                    let key = self.records.key(id.object_id()).ok_or("unnamed record")?;
+                    let key = self
+                        .records
+                        .key(id.object_id())
+                        .ok_or(Error::Invariant(Check::RecordName))?;
                     rows.push(format!("{key}\t{}", self.name(target)?));
                 }
             }
@@ -324,7 +371,7 @@ impl Catalog {
                     rows.push(self.name(file)?.to_owned());
                 }
             }
-            _ => return Err(format!("unknown command {command:?}").into()),
+            _ => return Err(Error::Usage),
         }
         rows.sort_unstable();
         Ok(rows)
@@ -337,8 +384,10 @@ impl Catalog {
             .commit(&mut self.store, |tx, keys| -> Result<Withdrawal> {
                 let id = keys
                     .id(key)
-                    .ok_or_else(|| format!("unknown record {key:?}"))?;
-                let (scope, member) = RECORDS.endpoints(tx, id)?.ok_or("invalid inclusion")?;
+                    .ok_or_else(|| Error::MissingRecord(key.to_owned()))?;
+                let (scope, member) = RECORDS
+                    .endpoints(tx, id)?
+                    .ok_or(Error::Invariant(Check::Inclusion))?;
                 keys.remove(tx, key)?;
                 let retained = RECORDS
                     .sources(tx, member)?
@@ -359,6 +408,37 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conflicting_ids_do_not_become_duplicate_names() -> Result<()> {
+        use std::error::Error as _;
+        let manifest = Manifest::parse("collections=['a']\nfiles=['a']")?;
+        let mut keys = ObjectMap::new();
+        let id = Catalog::parse("collections=['a']\nfiles=[]")?.collection("a")?;
+        keys.bind("other", id)?;
+        let cause = keys.bind("a", id).unwrap_err();
+        let error = manifest.binding_error(
+            "a",
+            Position {
+                kind: Kind::File,
+                index: 0,
+            },
+            cause,
+        );
+        assert!(matches!(error, Error::Binding(BindError::IdInUse(_))));
+        assert_eq!(
+            error.source().unwrap().downcast_ref::<BindError>(),
+            Some(&cause)
+        );
+        assert!(matches!(
+            Catalog::build(&manifest),
+            Err(Error::DuplicateItem {
+                source: BindError::KeyInUse(_),
+                ..
+            })
+        ));
+        Ok(())
+    }
 
     #[test]
     fn removing_one_inclusion_preserves_the_other_relation_id() -> Result<()> {
@@ -382,7 +462,9 @@ mod tests {
             Some((release, readme))
         );
         assert!(catalog.store.contains_member(release, readme)?);
-        assert!(catalog.withdraw("quick-start").is_err());
+        assert!(
+            matches!(catalog.withdraw("quick-start"), Err(Error::MissingRecord(key)) if key == "quick-start")
+        );
 
         assert!(!catalog.withdraw("front-page")?.retained);
         assert!(!catalog.store.contains_member(release, readme)?);

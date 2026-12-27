@@ -10,8 +10,9 @@ const HELP: &str = "\
 cargo xtask <任务>
   quick          检查工作区格式、Clippy、测试，再跑 smoke 和重放样例
   smoke          检查 catalog.toml、直接交集和撤回影响
-  ci             quick 并打包验证 meros-collections
-  release-check  在干净工作树运行 quick 并预演发布 meros-collections
+  ci             完整解析工作区锁定依赖，再运行 quick
+  package        在注册表依赖可用时打包并验证 meros-collections
+  release-check  在干净工作树运行 ci、package 并预演发布 meros-collections
   replay --repo <路径> --before <版本> --after <版本> [--bin <文件>]
                  对照 Git 树复验集合、环、重复收录、撤回与维护责任
   bench          复跑四仓库计时，需设置 MEROS_PROJECTS
@@ -166,7 +167,19 @@ fn quick() -> Result<()> {
 }
 
 fn ci() -> Result<()> {
-    quick()?;
+    // Include transitive path dependencies. --no-deps misses a missing libmeros checkout.
+    eprintln!("+ cargo metadata --locked --format-version 1");
+    let status = cargo_command()
+        .args(["metadata", "--locked", "--format-version", "1"])
+        .stdout(Stdio::null())
+        .status()?;
+    if !status.success() {
+        return Err(format!("cargo metadata failed ({status})").into());
+    }
+    quick()
+}
+
+fn package() -> Result<()> {
     cargo(&["package", "--locked", "--package", PRODUCT])
 }
 
@@ -176,12 +189,14 @@ fn run(args: &[&str]) -> Result<()> {
         ["smoke"] => smoke()?,
         ["quick"] => quick()?,
         ["ci"] => ci()?,
+        ["package"] => package()?,
         ["release-check"] => {
             let status = ["status", "--porcelain", "--untracked-files=normal"];
             if !stdout(Command::new("git").current_dir(workspace()).args(status))?.is_empty() {
                 return Err("release-check requires a clean working tree".into());
             }
-            quick()?;
+            ci()?;
+            package()?;
             cargo(&["publish", "--dry-run", "--locked", "--package", PRODUCT])?;
         }
         [
