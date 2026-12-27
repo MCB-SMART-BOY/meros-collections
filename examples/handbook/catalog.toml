@@ -1,0 +1,12 @@
+collections = ["kit", "book", "editors"]
+files = ["start.md", "faq.md"]
+
+[records]
+cover = ["kit", "start.md"]
+welcome = ["kit", "start.md"]
+chapters = ["kit", "book"]
+intro = ["book", "start.md"]
+answers = ["book", "faq.md"]
+
+[owners]
+"start.md" = ["editors"]

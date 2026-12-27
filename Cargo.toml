@@ -29,7 +29,10 @@ readme = "README.md"
 description = "Query file collections, nested memberships, independent inclusion records and ownership in a TOML catalog"
 categories = ["command-line-utilities", "development-tools"]
 keywords = ["meros", "catalog", "collections", "ownership", "toml"]
-include = ["src/**", "tests/**", "catalog.toml", "Cargo.toml", "Cargo.lock", "README.md", "CHANGELOG.md", "LICENSE-*"]
+include = [
+    "src/**", "tests/**", "docs/**", "examples/handbook/**", "catalog.toml",
+    "Cargo.toml", "Cargo.lock", "README.md", "CHANGELOG.md", "LICENSE-*",
+]
 
 [dependencies]
 meros.workspace = true

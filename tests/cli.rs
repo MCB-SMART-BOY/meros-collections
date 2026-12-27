@@ -383,3 +383,79 @@ fn impact_only_reports_files_lost_at_each_step_and_never_saves() {
     }
     assert_eq!(fs::read(file).unwrap(), original);
 }
+
+#[test]
+fn handbook_walkthrough_preserves_the_source_and_the_file() {
+    let example = Path::new("examples/handbook/catalog.toml");
+    let manifest = fs::read_to_string(example).unwrap();
+    assert!(include_str!("../README.md").contains(&manifest));
+    assert_eq!(
+        query(example, &["check", "examples/handbook"]),
+        "ok collections=3 files=2 records=5 assignments=1\n"
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    for file in ["catalog.toml", "start.md", "faq.md"] {
+        fs::copy(example.with_file_name(file), scratch.path().join(file)).unwrap();
+    }
+    let original = scratch.path().join("catalog.toml");
+    let preview =
+        "cover\tunchanged\nwelcome\tunchanged\nchapters\tlost\tfaq.md\nchapters\tlost\tstart.md\n";
+    for command in ["impact", "impact-check"] {
+        assert_eq!(
+            query(&original, &[command, "kit", "cover", "welcome", "chapters"]),
+            preview
+        );
+    }
+    assert_eq!(
+        query(&original, &["withdraw", "cover", "one.toml"]),
+        "withdrawn cover direct=true\n"
+    );
+    let first = scratch.path().join("one.toml");
+    assert_eq!(
+        query(&first, &["withdraw", "welcome", "two.toml"]),
+        "withdrawn welcome direct=false\n"
+    );
+    let second = scratch.path().join("two.toml");
+    assert_eq!(
+        query(&second, &["path", "kit", "start.md"]),
+        "kit\tchapters\tbook\nbook\tintro\tstart.md\n"
+    );
+    assert_eq!(
+        query(&second, &["withdraw", "chapters", "three.toml"]),
+        "withdrawn chapters direct=false\n"
+    );
+    let third = scratch.path().join("three.toml");
+    assert_eq!(query(&third, &["files", "kit"]), "");
+    assert_eq!(query(&third, &["owners", "start.md"]), "editors\n");
+    assert_eq!(query(&third, &["parents", "start.md"]), "book\n");
+    rejects(
+        &original,
+        &["withdraw", "cover", "three.toml"],
+        "destination_exists",
+    );
+    assert_eq!(
+        query(&third, &["check", "."]),
+        "ok collections=3 files=2 records=2 assignments=1\n"
+    );
+    assert_eq!(
+        query(&second, &["impact-check", "kit", "intro"]),
+        "intro\tlost\tstart.md\n"
+    );
+    assert_eq!(
+        query(&second, &["withdraw", "intro", "review.toml"]),
+        "withdrawn intro direct=false\n"
+    );
+    let review = scratch.path().join("review.toml");
+    for collection in ["kit", "book"] {
+        assert_eq!(query(&review, &["files", collection]), "faq.md\n");
+    }
+    assert_eq!(query(&review, &["owners", "start.md"]), "editors\n");
+    assert_eq!(query(&second, &["files", "kit"]), "faq.md\nstart.md\n");
+    assert_eq!(fs::read_to_string(original).unwrap(), manifest);
+    for file in ["start.md", "faq.md"] {
+        assert_eq!(
+            fs::read(scratch.path().join(file)).unwrap(),
+            fs::read(example.with_file_name(file)).unwrap()
+        );
+    }
+}

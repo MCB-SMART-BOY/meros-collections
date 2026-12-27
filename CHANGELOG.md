@@ -1,10 +1,11 @@
 # 变更记录
 
-## 0.2.0（开发中）
+## 0.2.0
 
 - 新增可选的 `--diagnostic-format=json`。参数错误优先于读取清单，重名给出两个声明位置，撤回预览区分缺失和重复并报告失败步骤。
 - 保留内部核对原因与底层错误来源。新清单已生成但回执输出失败时标明保存结果。
-- 开发时使用并排的 Meros 0.5.0、libmeros 0.2.0 源码。日常检查与注册表打包、发布预演分开运行。
+- 随包提供[手册示例](examples/handbook/catalog.toml)和[撤回与恢复教程](docs/walkthrough.md)。新增 `cargo xtask build` 和 `cargo xtask test`。
+- 升级到 Meros 0.5.0、libmeros 0.2.0 和 meros-dag 0.2.0。沿用 0.1.x 的清单与成功输出。
 
 ## 0.1.3
 
@@ -17,7 +18,7 @@
 ## 0.1.2
 
 - 升级到 `meros 0.4.4`，锁定 `libmeros 0.1.1`，沿用现有 TOML 清单格式。
-- 在[源码仓库](README.md#开发检查)新增 `cargo xtask` 开发检查和复验任务。`replay` 可用 `--bin` 指定已构建的程序，对照两棵 Git 树核对集合、收录路径和双向撤回。
+- 在[源码仓库](docs/development.md)新增 `cargo xtask` 开发检查和复验任务。`replay` 可用 `--bin` 指定已构建的程序，对照两棵 Git 树核对集合、收录路径和双向撤回。
 - [升级前的对照](https://github.com/MCB-SMART-BOY/meros/blob/bbc271bbaad9d87133750f2835d3a5167dcec700/docs/engineering/verification.md#candidates)固定 0.1.1 的产品源码，两组依赖各通过 10 项测试，跳过 1 项计时测试。用 Meros `v0.4.2` 和 `v0.4.3` 复验时，两组的标准输出逐字节相同。
 
 ## 0.1.1

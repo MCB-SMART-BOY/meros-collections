@@ -8,6 +8,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const HELP: &str = "\
 cargo xtask <任务>
+  build          按锁文件构建 meros-collections
+  test           测试工作区（包括打包样例的 CLI 步骤）
   quick          检查工作区格式、Clippy、测试，再跑 smoke 和重放样例
   smoke          检查 catalog.toml、直接交集和撤回影响
   ci             完整解析工作区锁定依赖，再运行 quick
@@ -148,6 +150,10 @@ fn smoke() -> Result<()> {
     Ok(())
 }
 
+fn test_workspace() -> Result<()> {
+    cargo(&["test", "--workspace", "--locked"])
+}
+
 fn quick() -> Result<()> {
     cargo(&["fmt", "--all", "--check"])?;
     cargo(&[
@@ -159,7 +165,7 @@ fn quick() -> Result<()> {
         "-D",
         "warnings",
     ])?;
-    cargo(&["test", "--workspace", "--locked"])?;
+    test_workspace()?;
     smoke()?;
     // Exercise the real CLI after Cargo finishes testing this workspace.
     eprintln!("+ replay synthetic trees (quoted paths, one-sided and empty inputs)");
@@ -167,7 +173,7 @@ fn quick() -> Result<()> {
 }
 
 fn ci() -> Result<()> {
-    // Include transitive path dependencies. --no-deps misses a missing libmeros checkout.
+    // Resolve the entire locked dependency graph before running the checks.
     eprintln!("+ cargo metadata --locked --format-version 1");
     let status = cargo_command()
         .args(["metadata", "--locked", "--format-version", "1"])
@@ -186,6 +192,8 @@ fn package() -> Result<()> {
 fn run(args: &[&str]) -> Result<()> {
     match args {
         [] | ["help" | "-h" | "--help"] => println!("{HELP}"),
+        ["build"] => cargo(&["build", "--locked", "--package", PRODUCT])?,
+        ["test"] => test_workspace()?,
         ["smoke"] => smoke()?,
         ["quick"] => quick()?,
         ["ci"] => ci()?,
