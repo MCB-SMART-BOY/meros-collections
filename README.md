@@ -199,6 +199,7 @@ meros-collections --diagnostic-format=json catalog.toml impact-check release qui
 | `collections.duplicate_item` | 查看 `first` 和 `duplicate`。每个位置含 `kind`（`collection` 或 `file`）及各自数组从 0 开始的 `index`，按先集合再文件的声明顺序定位 |
 | `collections.missing_record` | 核对记录名。预览中的 `step` 从 1 开始，标明首个失败步骤 |
 | `collections.repeated_withdrawal` | 保留 `first_step` 指向的首次撤回，移除 `step` 指向的重复参数 |
+| `collections.relation_table_failed` 或 `collections.relation_failed` | 核对时无法启动整表检查，或读取具体关系失败。`role` 区分收录记录 `records` 与维护责任 `owners`，内部对象编号不传出 |
 | `collections.verification_failed` | 查看 `check`，保留原清单并报告核对差异 |
 | `collections.destination_exists` | 已有目标保持不变，请指定新文件名 |
 | `collections.save_failed` | `outcome=unknown`，先核查目标路径和内容，勿自动重复撤回 |

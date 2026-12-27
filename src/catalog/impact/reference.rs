@@ -59,7 +59,12 @@ fn check_relations(manifest: &Manifest, catalog: &Catalog) -> Result<()> {
         return Err(Error::Invariant(Check::DeclaredFiles));
     }
 
-    let records = RECORDS.strict_edges(db)?;
+    let records = RECORDS
+        .strict_edges(db)
+        .map_err(|source| Error::StrictEdge {
+            role: "records",
+            source,
+        })?;
     if records.len() != manifest.records.len() || catalog.records.len() != records.len() {
         return Err(Error::Invariant(Check::RecordCount));
     }
@@ -78,7 +83,13 @@ fn check_relations(manifest: &Manifest, catalog: &Catalog) -> Result<()> {
         }
     }
     let mut actual = Vec::new();
-    for edge in MANAGES.strict_edges(db)? {
+    for edge in MANAGES
+        .strict_edges(db)
+        .map_err(|source| Error::StrictEdge {
+            role: "owners",
+            source,
+        })?
+    {
         actual.push((catalog.name(edge.target)?, catalog.name(edge.source)?));
     }
     let mut expected: Vec<_> = manifest
@@ -193,4 +204,70 @@ impl<'a> Graph<'a> {
 
 fn names(catalog: &Catalog, ids: impl IntoIterator<Item = ObjectId>) -> Result<BTreeSet<&str>> {
     ids.into_iter().map(|id| catalog.name(id)).collect()
+}
+
+#[test]
+fn strict_verification_separates_table_and_instance_and_preserves_role() -> Result<()> {
+    use crate::diagnostic::Failure;
+    use meros::{
+        MerosError, Multiplicity::ZeroOrMore, Provenance::Declared, RoleTarget::Any, Store,
+        StrictEdgeError,
+    };
+    use std::error::Error as _;
+
+    let manifest = Manifest::parse("collections=[]\nfiles=[]")?;
+    for (links, role) in [(RECORDS, "records"), (MANAGES, "owners")] {
+        let mut catalog = Catalog::build(&manifest)?;
+        catalog.store = Store::new();
+        if links == MANAGES {
+            RECORDS.register_roles(&mut catalog.store, Any, Any)?;
+        }
+        let table = check_relations(&manifest, &catalog).unwrap_err();
+        let db = &mut catalog.store;
+        db.register_schema(
+            links.schema(),
+            [
+                (links.source_role(), Any, ZeroOrMore),
+                (links.target_role(), Any, ZeroOrMore),
+            ],
+        )?;
+        let owner = db.create_scope([], Declared)?.object_id();
+        let bad = db.insert_relation(links.schema(), &[(links.source_role(), owner)], Declared)?;
+        let instance = check_relations(&manifest, &catalog).unwrap_err();
+        for (error, id, reason) in [
+            (table, None, "relation_table_failed"),
+            (instance, Some(bad.object_id()), "relation_failed"),
+        ] {
+            let source = error
+                .source()
+                .unwrap()
+                .downcast_ref::<StrictEdgeError>()
+                .unwrap();
+            assert_eq!(source.relation, id);
+            let cause = source
+                .source()
+                .unwrap()
+                .downcast_ref::<MerosError>()
+                .unwrap();
+            match (id, cause) {
+                (None, MerosError::SchemaNotFound(schema)) => {
+                    assert_eq!(schema.as_str(), links.schema())
+                }
+                (Some(_), MerosError::MissingRole { role, .. }) => {
+                    assert_eq!(role.as_str(), links.target_role())
+                }
+                _ => panic!("unexpected strict scan failure"),
+            }
+            let diagnostic = Failure::Operation(error).diagnostic(Some("impact-check"));
+            assert_eq!(
+                diagnostic,
+                serde_json::json!({
+                    "code":format!("collections.{reason}"), "stage":"verify",
+                    "action":"report_issue", "command":"impact-check", "role":role
+                }),
+                "{id:?}"
+            );
+        }
+    }
+    Ok(())
 }

@@ -74,6 +74,11 @@ pub enum Error {
     },
     #[error("内部对象绑定冲突，请检查程序版本")]
     Binding(#[from] BindError),
+    #[error("核对 {role} 关系失败，请保留原清单并报告问题")]
+    StrictEdge {
+        role: &'static str,
+        source: meros::StrictEdgeError,
+    },
     #[error("关系存储操作失败，请检查程序版本")]
     Store(#[from] MerosError),
     #[error("名称 {0:?} 无效，请检查空白或控制字符")]

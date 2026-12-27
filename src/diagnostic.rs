@@ -114,6 +114,15 @@ fn catalog_diagnostic(
             ("duplicate_item", stage, "edit_manifest")
         }
         Binding(_) => ("binding_conflict", stage, "report_issue"),
+        StrictEdge { role, source } => {
+            out["role"] = json!(role);
+            let reason = if source.relation.is_some() {
+                "relation_failed"
+            } else {
+                "relation_table_failed"
+            };
+            (reason, "verify", "report_issue")
+        }
         Store(_) => ("store_failed", stage, "report_issue"),
         InvalidName(_) => ("invalid_name", stage, "edit_manifest"),
         InvalidPath(_) => ("invalid_path", stage, "edit_manifest"),
