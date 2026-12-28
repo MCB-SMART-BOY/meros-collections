@@ -78,6 +78,8 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 [[package]]
 name = "libmeros"
 version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4dd53364fbd55a3f72e0c0de4eb71c57371e7d4069235cbdf0c93921c53df033"
 
 [[package]]
 name = "linux-raw-sys"
@@ -94,6 +96,8 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 [[package]]
 name = "meros"
 version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0ccd994545d05938c69b81634ad5aac347d3d4f7a42644dd9a38bccf171f15e"
 dependencies = [
  "libmeros",
  "meros-dag",
@@ -114,6 +118,8 @@ dependencies = [
 [[package]]
 name = "meros-dag"
 version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2b74a9b996bd174177fd1db11b971cebd5c40ed80bbe2e718397b16c8d7f05c"
 
 [[package]]
 name = "once_cell"
