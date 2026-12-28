@@ -78,7 +78,24 @@ editors
 
 ## 例子里的集合和真实软件包
 
-这是一份独立示例。打开另一个终端，进入[完整源码或解包的 crate](development.md#选择入口)根目录，确认能看到仓库自带的 [catalog.toml](../catalog.toml)。这里的 `docs` 和 `release` 互相引用。使用已安装的 CLI 运行下面四个查询。
+这是一份独立示例。打开另一个终端，进入[完整源码或解包的 crate](development.md#选择入口)根目录，确认能看到仓库自带的 [catalog.toml](../catalog.toml)。这里的 `docs` 和 `release` 互相引用。先用已安装的 CLI 验证首页的结论在这份清单里是否也成立。
+
+```sh
+meros-collections catalog.toml impact release quick-start front-page terms manuals
+```
+
+```text
+quick-start	unchanged
+front-page	unchanged
+terms	lost	LICENSE-APACHE
+terms	lost	LICENSE-MIT
+manuals	lost	CHANGELOG.md
+manuals	lost	README.md
+```
+
+撤回 `quick-start` 后还有 `front-page`。这两条直接记录都撤回后，`release` 还能沿 `manuals` 到达 `docs`，再沿 `overview` 找到 README。撤回 `terms` 只影响许可证，撤回 `manuals` 才会失去 README 和变更记录。
+
+原清单仍保留全部记录。留在同一目录，对照直接交集、展开后的差集、收录路径和文件维护责任。
 
 ```sh
 meros-collections catalog.toml intersection direct docs release
