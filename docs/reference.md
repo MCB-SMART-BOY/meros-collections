@@ -1,5 +1,7 @@
 # 清单和命令参考
 
+适用于 `meros-collections 0.2.0`。可用 `--version` 核对安装。第一次使用请先看[只读预览](../README.md#先预览再决定)。
+
 ```text
 meros-collections [--diagnostic-format=json] <清单.toml> <命令> <参数>
 meros-collections --help
@@ -10,9 +12,11 @@ meros-collections --version
 
 ## 清单
 
-下面是一份能查询的最小示例。给含点号的 TOML 键加引号，以免它被解读为多层键。
+以下 Bash 命令在新的临时目录写入 `my.toml`。给含点号的 TOML 键加引号，以免它被解读为多层键。
 
-```toml
+```sh
+work=$(mktemp -d) && cd "$work" &&
+cat > my.toml <<'TOML' &&
 collections = ["kit", "editors"]
 files = ["start.md"]
 
@@ -21,7 +25,17 @@ cover = ["kit", "start.md"]
 
 [owners]
 "start.md" = ["editors"]
+TOML
+meros-collections my.toml files kit &&
+meros-collections my.toml owners start.md
 ```
+
+```text
+start.md
+editors
+```
+
+这两次查询只读清单。要验证项目文件是否存在，用 `check` 指定它们所在的根目录，见[缺少文件的例子](walkthrough.md#清单有这份文件磁盘上有吗)。
 
 | 字段 | 规则 |
 | --- | --- |
@@ -64,7 +78,7 @@ cover = ["kit", "start.md"]
 
 ## 例子里的集合和真实软件包
 
-在源码根目录运行以下命令，使用仓库自带的 [catalog.toml](../catalog.toml)。这里的 `docs` 和 `release` 互相引用。
+这是一份独立示例。打开另一个终端，进入[完整源码或解包的 crate](development.md#选择入口)根目录，确认能看到仓库自带的 [catalog.toml](../catalog.toml)。这里的 `docs` 和 `release` 互相引用。使用已安装的 CLI 运行下面四个查询。
 
 ```sh
 meros-collections catalog.toml intersection direct docs release
@@ -73,6 +87,19 @@ meros-collections catalog.toml path docs LICENSE-MIT
 meros-collections catalog.toml managed maintainers
 ```
 
-直接交集只有 `file README.md`。文件差集包含 `CHANGELOG.md`、`Cargo.toml` 和 `README.md`。`docs` 经 `release`、`licenses` 找到许可证。`src/main.rs` 由 `maintainers` 维护，未收录在示例的 `release` 集合中。实际发布的 crate 按 [Cargo.toml](../Cargo.toml) 的 `include` 打包，包含 `src/main.rs`。
+```text
+file README.md
+CHANGELOG.md
+Cargo.toml
+README.md
+docs	downloads	release
+release	terms	licenses
+licenses	mit	LICENSE-MIT
+Cargo.toml
+README.md
+src/main.rs
+```
 
-[手册实操](walkthrough.md) · [开发与验收](development.md) · [首页](../README.md)
+第一行是直接交集，接下来三行是文件差集。三行带记录名的路径说明 `docs` 如何找到许可证，最后三行是维护清单。`src/main.rs` 由 `maintainers` 维护，未收录在示例的 `release` 集合中。实际发布的 crate 按 [Cargo.toml](../Cargo.toml) 的 `include` 打包，包含 `src/main.rs`。
+
+[逐步撤回](walkthrough.md) · [保留指定文件](handbook.md) · [开发与验收](development.md) · [首页](../README.md)

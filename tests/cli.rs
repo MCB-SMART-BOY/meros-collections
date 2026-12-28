@@ -385,10 +385,36 @@ fn impact_only_reports_files_lost_at_each_step_and_never_saves() {
 }
 
 #[test]
+fn readme_previews_a_withdrawal_without_touching_files() {
+    let readme = include_str!("../README.md");
+    let (_, example) = readme
+        .split_once("cat > catalog.toml <<'TOML' &&\n")
+        .unwrap();
+    let (manifest, commands) = example.split_once("\nTOML\n").unwrap();
+    let (command, output) = commands.split_once("\n```").unwrap();
+    let (_, text) = output.split_once("```text\n").unwrap();
+    let (expected, _) = text.split_once("```").unwrap();
+    let args = command
+        .trim()
+        .strip_prefix("meros-collections catalog.toml ")
+        .unwrap();
+    let args: Vec<_> = args.split_whitespace().collect();
+    assert_eq!(args.first(), Some(&"impact"));
+
+    let scratch = tempfile::tempdir().unwrap();
+    let file = scratch.path().join("catalog.toml");
+    fs::write(&file, manifest).unwrap();
+    assert_eq!(query(&file, &args), expected);
+    assert_eq!(query(&file, &["files", "kit"]), "start.md\n");
+    assert_eq!(fs::read_to_string(&file).unwrap(), manifest);
+    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn handbook_walkthrough_preserves_the_source_and_the_file() {
     let example = Path::new("examples/handbook/catalog.toml");
     let manifest = fs::read_to_string(example).unwrap();
-    assert!(include_str!("../README.md").contains(&manifest));
+    assert!(include_str!("../docs/handbook.md").contains(&manifest));
     assert_eq!(
         query(example, &["check", "examples/handbook"]),
         "ok collections=3 files=2 records=5 assignments=1\n"

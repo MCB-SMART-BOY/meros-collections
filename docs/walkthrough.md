@@ -1,108 +1,118 @@
-# 把入门页从资料包中撤下
+# 封面撤下了，为什么入门页还在
 
-目标是让 `kit` 暂时不再包含 `start.md`，同时保留 `faq.md` 和编辑组的维护责任。先看看哪一次撤回会影响其他文件，再决定改哪一条记录。
+从[首页预览](../README.md#先预览再决定)接着做。留在刚才的临时目录，里面只有 `catalog.toml`。如果换了终端或想从头再来，重跑首页创建临时目录和清单的代码块即可。下面每一步都用已安装的 `meros-collections`。
 
-## 准备清单
-
-已运行 [README 的样例](../README.md) 时，留在刚才的临时目录即可。已下载源码时，也可以在源码根目录把[随包手册](../examples/handbook/catalog.toml)复制到一个新目录。以下步骤使用已安装的 `meros-collections`。
+## 先确认预览没有改清单
 
 ```sh
-demo=$(mktemp -d) || exit 1
-cp examples/handbook/* "$demo/" && cd "$demo" || exit 1
-```
-
-## 查清现状
-
-```sh
-meros-collections catalog.toml check .
-meros-collections catalog.toml files kit
-meros-collections catalog.toml parents start.md
 meros-collections catalog.toml records kit
+meros-collections catalog.toml files kit
 ```
-
-`files kit` 列出 `faq.md` 和 `start.md`。`parents start.md` 列出 `book` 和 `kit`。最后一条命令按记录名列出资料包的每次直接收录。
 
 ```text
 chapters	book
 cover	start.md
 welcome	start.md
+start.md
 ```
 
-同一文件有两个直接用途。还有一条路经过手册。
+前三行是资料包的三条直接收录记录。最后一行是展开手册后的文件列表。无论有几条路径，`start.md` 只列一次。
 
-```text
-kit  ── cover ────────────────────► start.md
-     ├─ welcome ──────────────────► start.md
-     └─ chapters ──► book ── intro ──► start.md
-                          └─ answers ► faq.md
-```
+## 清单有这份文件，磁盘上有吗
 
-## 先撤回两条直接记录
+首页只写了清单。试着检查当前目录，下面这条命令应该**失败**。若你的脚本启用了遇错退出，请单独运行它。
 
 ```sh
-meros-collections catalog.toml impact-check kit cover welcome
+meros-collections --diagnostic-format=json catalog.toml check .
+```
+
+退出码为 1，标准输出为空，标准错误说明目标缺失。
+
+```json
+{"action":"check_path","code":"collections.path_missing","command":"check","stage":"check"}
+```
+
+补上文件后再查。括号里的 `set -C` 防止覆盖同名普通文件，只在这一步生效。
+
+```sh
+(set -C; printf '# 入门\n' > start.md) &&
+meros-collections catalog.toml check .
+```
+
+```text
+ok collections=2 files=1 records=4 assignments=0
+```
+
+现在既知道清单如何收录文件，也知道文件确实存在。
+
+## 撤回两次，沿剩余路径找到它
+
+`withdraw` 一次撤回一条记录。每一步用上一步的新清单作输入，并指定尚不存在的输出文件名。如果写入出错，先按[保存结果](diagnostics.md#如何处理写入失败)核查目标。
+
+```sh
 meros-collections catalog.toml withdraw cover one.toml
 meros-collections one.toml withdraw welcome two.toml
 meros-collections two.toml path kit start.md
 ```
 
 ```text
-cover	unchanged
-welcome	unchanged
 withdrawn cover direct=true
 withdrawn welcome direct=false
 kit	chapters	book
 book	intro	start.md
 ```
 
-两步预览均显示 `unchanged`，可达文件都还在。第一步的 `direct=true` 表示 `welcome` 仍把同一文件直接放在 `kit` 中。第二步的 `direct=false` 表示这对端点间已没有记录。此时 `path` 显示，经 `book` 仍能到达入门页。
+第一次还有 `welcome`，所以 `direct=true`。第二次资料包已经没有直接指向入门页的记录，回执变为 `direct=false`。但后两行表明，资料包仍能经过 `chapters` 找到手册，再经过 `intro` 找到入门页。
 
-每次 `withdraw` 只撤回一条记录。要接着上一步操作，把刚生成的新清单当作输入。目标文件名必须尚不存在。任何一步失败时先停下，按[错误与恢复](diagnostics.md)检查保存结果。
+## 切断最后一条路径
 
-## 从同一份清单预览两个选择
+先在内存中预览，并让 `impact-check` 从剩余记录独立重算一次。
 
 ```sh
 meros-collections two.toml impact-check kit chapters
-meros-collections two.toml impact-check kit intro
 ```
 
 ```text
-chapters	lost	faq.md
 chapters	lost	start.md
-intro	lost	start.md
 ```
 
-撤回 `chapters` 会移出整本手册。撤回 `intro` 只会移出入门页，但手册自身和其他引用手册的集合也会受影响。`impact-check kit` 只报告从 `kit` 看到的变化。如果还要保留完整的手册，可在清单副本中给 `kit` 单独收录 `faq.md`，复核后再撤回 `chapters`。
-
-这里假定编辑组同意一起更新手册。选择 `intro`，生成供审核的新清单。
+这次要把整本手册撤出资料包。确认影响后再写新文件。
 
 ```sh
-meros-collections two.toml withdraw intro review.toml
-meros-collections review.toml check .
-meros-collections review.toml files kit
-meros-collections review.toml files book
-meros-collections review.toml owners start.md
+meros-collections two.toml withdraw chapters three.toml
+meros-collections three.toml files kit
 ```
 
 ```text
-withdrawn intro direct=false
-ok collections=3 files=2 records=2 assignments=1
-faq.md
-faq.md
-editors
+withdrawn chapters direct=false
 ```
 
-`check` 仍然找到两个文件。`start.md` 留在磁盘上，仍由 `editors` 负责。你可以用 `diff -u catalog.toml review.toml` 复核删去的三条记录。`diff` 发现差异时返回 1。
+第二条命令成功且没有输出，说明资料包已空。手册本身还收录着入门页，磁盘上的文件也还在。
 
-## 恢复到上一步
+```sh
+meros-collections three.toml files book
+meros-collections three.toml check .
+```
 
-每次运行都显式指定清单。继续使用 `two.toml`，就回到了撤下两个直接用途、仍通过手册收录入门页的状态。选择 `catalog.toml` 可从最初状态重新规划。
+```text
+start.md
+ok collections=2 files=1 records=1 assignments=0
+```
+
+## 回到上一步
+
+程序每次读取你指定的清单。继续使用 `two.toml` 即可恢复手册的收录。再用原件查一次最短路径，可以看到最初的封面记录也还在。
 
 ```sh
 meros-collections two.toml files kit
-meros-collections catalog.toml records kit
+meros-collections catalog.toml path kit start.md
 ```
 
-如果把候选清单交给下游工具使用，记下它读的是哪一份。下游已制作或发出的材料需要单独处理。切换清单不会撤销这些操作。
+```text
+start.md
+kit	cover	start.md
+```
 
-[清单字段与全部命令](reference.md) · [脚本错误与保存结果](diagnostics.md)
+把清单交给其他工具时，记录它使用的文件名。改回前一份清单不会撤销下游已经打包或发出的材料。
+
+接下来可以[只撤下入门页，保留常见问题](handbook.md)，或者查看[记录和成员的区别](membership.md)、[命令参数](reference.md)。
